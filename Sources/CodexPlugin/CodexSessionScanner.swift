@@ -44,12 +44,25 @@ final class CodexSessionScanner {
     }
 
     func scanSessions() -> [Session] {
-        guard let db = openOrReuseDB(path: databasePath) else {
+        guard let rows = withDatabase({ scanRows(db: $0) }) ?? nil else {
             recordMetadataDigest(nil)
             CodexVisibleThreadIndex.shared.markUnavailable()
             return []
         }
+        recordMetadataDigest(rows.digest)
+        CodexVisibleThreadIndex.shared.replace(with: rows.visibleThreadIDs)
+        return rows.sessions.sorted { $0.lastModified > $1.lastModified }
+    }
 
+    private struct ScanRows {
+        var sessions: [Session] = []
+        var visibleThreadIDs: Set<String> = []
+        var digest = CodexThreadMetadataDigest()
+    }
+
+    /// The thread query of a scan. Runs with `dbLock` held (see `withDatabase`),
+    /// so it must not take the lock again.
+    private func scanRows(db: OpaquePointer) -> ScanRows? {
         let threadSourceExpression = Self.threadSourceExpression(db: db)
         let sql = """
             SELECT id, rollout_path, title, cwd, created_at, updated_at, source, \(threadSourceExpression)
@@ -63,27 +76,22 @@ final class CodexSessionScanner {
         guard prepResult == SQLITE_OK else {
             let msg = String(cString: sqlite3_errmsg(db))
             DiagnosticLogger.shared.error("Codex state DB prepare failed (code=\(prepResult)): \(msg)")
-            recordMetadataDigest(nil)
-            CodexVisibleThreadIndex.shared.markUnavailable()
-            return []
+            return nil
         }
         defer { sqlite3_finalize(stmt) }
 
-        var sessions: [Session] = []
-        var visibleThreadIDs: Set<String> = []
-        var digest = CodexThreadMetadataDigest()
-
+        var rows = ScanRows()
         while sqlite3_step(stmt) == SQLITE_ROW {
             guard let id = columnText(stmt, at: 0) else { continue }
             let source = columnText(stmt, at: 6) ?? ""
             let threadSource = columnText(stmt, at: 7)
             // id, rollout_path, title, cwd, created_at, source, thread_source
-            digest.add(stmt, columns: [0, 1, 2, 3, 4, 6, 7])
+            rows.digest.add(stmt, columns: [0, 1, 2, 3, 4, 6, 7])
             if CodexThreadVisibility.isUserVisible(
                 threadSource: threadSource,
                 legacySource: source
             ) {
-                visibleThreadIDs.insert(id)
+                rows.visibleThreadIDs.insert(id)
             }
 
             guard let filePath = columnText(stmt, at: 1),
@@ -107,7 +115,7 @@ final class CodexSessionScanner {
             let projectPath = !trimmedCwd.isEmpty ? trimmedCwd : fallbackProjectPath(title: title, filePath: filePath, sessionId: id)
             let metadata = sessionMetadata(from: source)
 
-            sessions.append(Session(
+            rows.sessions.append(Session(
                 id: id,
                 externalID: id,
                 provider: "codex",
@@ -120,10 +128,7 @@ final class CodexSessionScanner {
                 metadata: metadata
             ))
         }
-
-        recordMetadataDigest(digest)
-        CodexVisibleThreadIndex.shared.replace(with: visibleThreadIDs)
-        return sessions.sorted { $0.lastModified > $1.lastModified }
+        return rows
     }
 
     // MARK: - Metadata change detection
@@ -151,7 +156,7 @@ final class CodexSessionScanner {
     /// Digest of the current thread rows under the same filter and columns as
     /// `scanSessions()`, without statting any rollout file.
     func metadataDigest() -> CodexThreadMetadataDigest? {
-        guard let db = openOrReuseDB(path: databasePath) else { return nil }
+        withDatabase { db -> CodexThreadMetadataDigest? in
         let sql = """
             SELECT id, rollout_path, title, cwd, created_at, source, \(Self.threadSourceExpression(db: db))
             FROM threads
@@ -166,6 +171,7 @@ final class CodexSessionScanner {
             digest.add(stmt, columns: [0, 1, 2, 3, 4, 5, 6])
         }
         return digest
+        } ?? nil
     }
 
     private func recordMetadataDigest(_ digest: CodexThreadMetadataDigest?) {
@@ -210,12 +216,15 @@ final class CodexSessionScanner {
         return String(cString: ptr)
     }
 
-    /// Return a SQLite handle for the Codex DB, reusing the cached one when the
-    /// main DB file's size+mtime fingerprint is unchanged. Reopens (closing the
-    /// stale handle) when the file has been replaced.
-    private func openOrReuseDB(path: String) -> OpaquePointer? {
-        guard let stat = Self.fileStat(at: path) else {
-            DiagnosticLogger.shared.warning("Codex state DB not found at \(path)")
+    /// Run `body` with the Codex DB handle, reusing the cached one when the main
+    /// DB file's size+mtime fingerprint is unchanged and reopening (closing the
+    /// stale handle) when the file has changed. The handle is only ever used,
+    /// reopened or closed with `dbLock` held: handing it out and using it
+    /// unlocked let a concurrent scan or digest close it mid-query whenever
+    /// Codex checkpointed — a use-after-free that crashed 3.6.0.
+    private func withDatabase<T>(_ body: (OpaquePointer) -> T) -> T? {
+        guard let stat = Self.fileStat(at: databasePath) else {
+            DiagnosticLogger.shared.warning("Codex state DB not found at \(databasePath)")
             return nil
         }
         let fingerprint = "\(stat.size)-\(stat.mtime?.timeIntervalSince1970 ?? 0)"
@@ -223,18 +232,18 @@ final class CodexSessionScanner {
         dbLock.lock()
         defer { dbLock.unlock() }
 
-        if let existing = cachedDB, cachedDBFingerprint == fingerprint {
-            return existing
+        if cachedDB == nil || cachedDBFingerprint != fingerprint {
+            if let stale = cachedDB {
+                sqlite3_close(stale)
+                cachedDB = nil
+                cachedDBFingerprint = nil
+            }
+            guard let fresh = Self.openCodexDB(path: databasePath) else { return nil }
+            cachedDB = fresh
+            cachedDBFingerprint = fingerprint
         }
-        if let stale = cachedDB {
-            sqlite3_close(stale)
-            cachedDB = nil
-            cachedDBFingerprint = nil
-        }
-        guard let fresh = Self.openCodexDB(path: path) else { return nil }
-        cachedDB = fresh
-        cachedDBFingerprint = fingerprint
-        return fresh
+        guard let db = cachedDB else { return nil }
+        return body(db)
     }
 
     /// One POSIX syscall returning size + mtime. Replaces

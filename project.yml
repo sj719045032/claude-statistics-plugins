@@ -145,7 +145,7 @@ targets:
           id: com.openai.codex
           kind: provider
           displayName: Codex
-          version: 1.2.0
+          version: 1.2.1
           minHostAPIVersion: 0.5.0
           permissions:
             - filesystemHome

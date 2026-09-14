@@ -128,4 +128,29 @@ final class CodexMetadataRescanTests: XCTestCase {
         XCTAssertTrue(scanner.needsRescan(for: [walPath]))
         XCTAssertEqual(sqlite3_open(dbPath, &handle), SQLITE_OK)
     }
+
+    /// Scans and digests run on different threads while Codex commits and
+    /// checkpoints its database. The scanner reopens its cached handle when
+    /// the file changes; it must never close that handle under a query still
+    /// using it — 3.6.0 crashed inside `scanSessions()` exactly so.
+    func testConcurrentScansAndDigestsSurviveHandleReopening() throws {
+        let scanner = CodexSessionScanner(databasePath: dbPath)
+        let writer = DispatchGroup()
+        writer.enter()
+        DispatchQueue.global().async { [handle] in
+            for index in 0..<400 {
+                sqlite3_exec(handle, "UPDATE threads SET updated_at = \(200 + index);", nil, nil, nil)
+                sqlite3_exec(handle, "PRAGMA wal_checkpoint(TRUNCATE);", nil, nil, nil)
+            }
+            writer.leave()
+        }
+        DispatchQueue.concurrentPerform(iterations: 8) { worker in
+            for _ in 0..<150 {
+                if worker % 2 == 0 { _ = scanner.scanSessions() } else { _ = scanner.metadataDigest() }
+            }
+        }
+        writer.wait()
+        XCTAssertEqual(scanner.scanSessions().count, 1)
+        XCTAssertNotNil(scanner.metadataDigest())
+    }
 }
