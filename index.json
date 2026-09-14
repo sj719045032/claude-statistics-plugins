@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-09-14T06:44:07Z",
+  "updatedAt": "2026-09-14T06:48:41Z",
   "entries": [
     {
       "id": "com.bigmodel.glm-subscription",
@@ -55,10 +55,10 @@
       "author": "Stone",
       "homepage": "https://github.com/sj719045032/claude-statistics",
       "category": "provider",
-      "version": "1.2.0",
-      "minHostAPIVersion": "0.5.0",
-      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.3.8/CodexPlugin.csplugin.zip",
-      "sha256": "4f4b50f3208b9da97405ceb45139df25584c4ecffc950a84e490391fde25f631",
+      "version": "1.1.6",
+      "minHostAPIVersion": "0.4.0",
+      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.3.7/CodexPlugin.csplugin.zip",
+      "sha256": "30c8b009ae2f84802d1a29a1c683eb1eb1ee9dcee1dc77901aecb27efdbb8fab",
       "iconURL": null,
       "permissions": [
         "filesystemHome",
