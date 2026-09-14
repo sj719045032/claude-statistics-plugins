@@ -30,23 +30,27 @@ final class CodexSessionScanner {
     private let dbLock = NSLock()
     private var cachedDB: OpaquePointer?
     private var cachedDBFingerprint: String?
+    /// Digest of the thread rows the last successful scan consumed. Guarded by
+    /// `dbLock`; nil until a scan succeeds.
+    private var lastMetadataDigest: CodexThreadMetadataDigest?
+    private let databasePath: String
 
-    private init() {}
+    init(databasePath: String = CodexSessionScanner.codexStateDBPath) {
+        self.databasePath = databasePath
+    }
 
     deinit {
         if let cachedDB { sqlite3_close(cachedDB) }
     }
 
     func scanSessions() -> [Session] {
-        let dbPath = Self.codexStateDBPath
-        guard let db = openOrReuseDB(path: dbPath) else {
+        guard let db = openOrReuseDB(path: databasePath) else {
+            recordMetadataDigest(nil)
             CodexVisibleThreadIndex.shared.markUnavailable()
             return []
         }
 
-        let threadSourceExpression = Self.threadsTableHasThreadSource(db: db)
-            ? "thread_source"
-            : "NULL AS thread_source"
+        let threadSourceExpression = Self.threadSourceExpression(db: db)
         let sql = """
             SELECT id, rollout_path, title, cwd, created_at, updated_at, source, \(threadSourceExpression)
             FROM threads
@@ -59,6 +63,7 @@ final class CodexSessionScanner {
         guard prepResult == SQLITE_OK else {
             let msg = String(cString: sqlite3_errmsg(db))
             DiagnosticLogger.shared.error("Codex state DB prepare failed (code=\(prepResult)): \(msg)")
+            recordMetadataDigest(nil)
             CodexVisibleThreadIndex.shared.markUnavailable()
             return []
         }
@@ -66,11 +71,14 @@ final class CodexSessionScanner {
 
         var sessions: [Session] = []
         var visibleThreadIDs: Set<String> = []
+        var digest = CodexThreadMetadataDigest()
 
         while sqlite3_step(stmt) == SQLITE_ROW {
             guard let id = columnText(stmt, at: 0) else { continue }
             let source = columnText(stmt, at: 6) ?? ""
             let threadSource = columnText(stmt, at: 7)
+            // id, rollout_path, title, cwd, created_at, source, thread_source
+            digest.add(stmt, columns: [0, 1, 2, 3, 4, 6, 7])
             if CodexThreadVisibility.isUserVisible(
                 threadSource: threadSource,
                 legacySource: source
@@ -113,8 +121,66 @@ final class CodexSessionScanner {
             ))
         }
 
+        recordMetadataDigest(digest)
         CodexVisibleThreadIndex.shared.replace(with: visibleThreadIDs)
         return sessions.sorted { $0.lastModified > $1.lastModified }
+    }
+
+    // MARK: - Metadata change detection
+
+    /// Whether a watcher batch needs a full scan. Codex commits to its state
+    /// database on every turn — `updated_at`, token counts, previews, recency —
+    /// so a WAL change alone says nothing about the session list. A scan is
+    /// needed only when a column a scan consumes changed, or when a rollout
+    /// file disappeared (its session must drop out of the list).
+    ///
+    /// Reads the thread rows but stats no rollout file, and costs nothing for a
+    /// batch that only appended to known rollouts.
+    func needsRescan(for changedPaths: Set<String>) -> Bool {
+        if changedPaths.contains(where: { Self.isRolloutPath($0) && !FileManager.default.fileExists(atPath: $0) }) {
+            return true
+        }
+        guard changedPaths.contains(where: Self.isStateDatabasePath) else { return false }
+        dbLock.lock()
+        let last = lastMetadataDigest
+        dbLock.unlock()
+        guard let last, let current = metadataDigest() else { return true }
+        return current != last
+    }
+
+    /// Digest of the current thread rows under the same filter and columns as
+    /// `scanSessions()`, without statting any rollout file.
+    func metadataDigest() -> CodexThreadMetadataDigest? {
+        guard let db = openOrReuseDB(path: databasePath) else { return nil }
+        let sql = """
+            SELECT id, rollout_path, title, cwd, created_at, source, \(Self.threadSourceExpression(db: db))
+            FROM threads
+            WHERE archived = 0 AND rollout_path IS NOT NULL
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        var digest = CodexThreadMetadataDigest()
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard sqlite3_column_type(stmt, 0) != SQLITE_NULL else { continue }
+            digest.add(stmt, columns: [0, 1, 2, 3, 4, 5, 6])
+        }
+        return digest
+    }
+
+    private func recordMetadataDigest(_ digest: CodexThreadMetadataDigest?) {
+        dbLock.lock()
+        lastMetadataDigest = digest
+        dbLock.unlock()
+    }
+
+    static func isStateDatabasePath(_ path: String) -> Bool {
+        let fileName = (path as NSString).lastPathComponent
+        return fileName == "state_5.sqlite" || fileName == "state_5.sqlite-wal" || fileName == "state_5.sqlite-shm"
+    }
+
+    static func isRolloutPath(_ path: String) -> Bool {
+        path.contains("/sessions/") && path.hasSuffix(".jsonl")
     }
 
     private func sessionMetadata(from source: String) -> [String: String] {
@@ -231,6 +297,10 @@ final class CodexSessionScanner {
         return sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK
     }
 
+    private static func threadSourceExpression(db: OpaquePointer) -> String {
+        threadsTableHasThreadSource(db: db) ? "thread_source" : "NULL AS thread_source"
+    }
+
     private static func threadsTableHasThreadSource(db: OpaquePointer) -> Bool {
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
@@ -260,6 +330,34 @@ final class CodexSessionScanner {
             return nil
         }
         return String(fileName[idRange])
+    }
+}
+
+/// Order-independent digest of the `threads` columns a scan consumes. The
+/// columns Codex rewrites on every turn — `updated_at`, token counts, previews,
+/// recency — are deliberately absent: none of them changes the session list, a
+/// title, a relationship or visibility. `Hasher` is seeded per process, which is
+/// all an in-process comparison needs.
+struct CodexThreadMetadataDigest: Equatable {
+    private(set) var rows = 0
+    private var sum: UInt64 = 0
+
+    /// Hash the listed columns of the current row straight from SQLite's
+    /// buffers. `title` often holds a whole first message, so decoding every
+    /// column into a `String` just to hash it dominated the cost. The type is
+    /// read before the bytes, so NULL and an empty string stay distinct.
+    mutating func add(_ stmt: OpaquePointer?, columns: [Int32]) {
+        var hasher = Hasher()
+        for column in columns {
+            hasher.combine(sqlite3_column_type(stmt, column))
+            let pointer = sqlite3_column_blob(stmt, column)
+            let count = Int(sqlite3_column_bytes(stmt, column))
+            if let pointer, count > 0 {
+                hasher.combine(bytes: UnsafeRawBufferPointer(start: pointer, count: count))
+            }
+        }
+        sum &+= UInt64(bitPattern: Int64(hasher.finalize()))
+        rows += 1
     }
 }
 

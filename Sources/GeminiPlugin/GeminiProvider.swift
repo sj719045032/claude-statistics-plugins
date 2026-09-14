@@ -1,7 +1,7 @@
 import Foundation
 import ClaudeStatisticsKit
 
-final class GeminiProvider: SessionDataProvider, UsageProvider, AccountProvider, HookProvider, SessionLauncher, @unchecked Sendable {
+final class GeminiProvider: PagedTranscriptProvider, SessionDataProvider, CheckpointedSessionDataProvider, UsageProvider, AccountProvider, HookProvider, SessionLauncher, @unchecked Sendable {
     static let shared = GeminiProvider()
 
     var providerId: String { "gemini" }
@@ -30,7 +30,6 @@ final class GeminiProvider: SessionDataProvider, UsageProvider, AccountProvider,
     var pricingSourceURL: URL? { URL(string: "https://ai.google.dev/gemini-api/docs/pricing") }
     var pricingUpdatedLocalizationKey: String? { "pricing.updated.gemini" }
     var credentialHintLocalizationKey: String? { "settings.credentialHint.gemini" }
-    let alwaysRescanOnFileChanges = true
 
     private init() {}
 
@@ -62,12 +61,16 @@ final class GeminiProvider: SessionDataProvider, UsageProvider, AccountProvider,
         for path in changedPaths {
             guard (path.hasSuffix(".json") || path.hasSuffix(".jsonl")),
                   path.contains("/chats/"),
-                  let sid = GeminiTranscriptParser.shared.sessionId(at: path) else {
+                  let sid = GeminiSessionScanner.shared.sessionId(at: path) else {
                 continue
             }
             ids.insert(sid)
         }
         return ids
+    }
+
+    func shouldRescanSessions(for changedPaths: Set<String>) -> Bool {
+        GeminiSessionScanner.shared.shouldRescan(for: changedPaths)
     }
 
     func parseQuickStats(at path: String) -> SessionQuickStats {
@@ -76,6 +79,12 @@ final class GeminiProvider: SessionDataProvider, UsageProvider, AccountProvider,
 
     func parseSession(at path: String) -> SessionStats {
         GeminiTranscriptParser.shared.parseSession(at: path)
+    }
+
+    var checkpointParserRevision: String { GeminiTranscriptParser.checkpointRevision }
+
+    func parseSessionUpdate(at path: String, checkpoint: SessionParseCheckpoint?) throws -> CheckpointedSessionUpdate? {
+        try GeminiTranscriptParser.shared.parseCheckpoint(at: path, checkpoint: checkpoint)
     }
 
     func parseSessionIncremental(
@@ -90,6 +99,14 @@ final class GeminiProvider: SessionDataProvider, UsageProvider, AccountProvider,
 
     func parseMessages(at path: String) -> [TranscriptDisplayMessage] {
         GeminiTranscriptParser.shared.parseMessages(at: path)
+    }
+
+    func loadTranscriptOutline(at path: String) throws -> TranscriptOutline {
+        try GeminiTranscriptParser.shared.loadTranscriptOutline(at: path)
+    }
+
+    func loadTranscriptPage(at path: String, entries: [TranscriptOutlineEntry]) throws -> [TranscriptDisplayMessage] {
+        try GeminiTranscriptParser.shared.loadTranscriptPage(at: path, entries: entries)
     }
 
     func parseSearchIndexMessages(at path: String) -> [SearchIndexMessage] {

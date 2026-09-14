@@ -3,7 +3,7 @@ import ClaudeStatisticsKit
 
 final class GeminiTranscriptParser {
     static let shared = GeminiTranscriptParser()
-    private static let assistantPreviewLimit = 4000
+    static let assistantPreviewLimit = 4000
 
     private init() {}
 
@@ -75,7 +75,11 @@ final class GeminiTranscriptParser {
                 let lineData = Data(bytes: base + pos, count: end - pos)
                 pos = end + 1
 
-                guard let json = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else { continue }
+                // Decode inside a pool: `JSONSerialization` returns an
+                // autoreleased tree, so without one every record's tree stays
+                // alive until the whole file is done.
+                let decoded = autoreleasepool { try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] }
+                guard let json = decoded else { continue }
 
                 if json["$set"] != nil {
                     if let set = json["$set"] as? [String: Any] {
@@ -295,7 +299,11 @@ final class GeminiTranscriptParser {
                 let lineData = Data(bytes: base + pos, count: end - pos)
                 pos = end + 1
 
-                guard let json = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else { continue }
+                // Decode inside a pool: `JSONSerialization` returns an
+                // autoreleased tree, so without one every record's tree stays
+                // alive until the whole file is done.
+                let decoded = autoreleasepool { try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] }
+                guard let json = decoded else { continue }
                 if json["$set"] != nil || json["sessionId"] != nil { continue }
                 guard let msg = parseMessage(json) else { continue }
 
@@ -380,73 +388,155 @@ final class GeminiTranscriptParser {
 
     func parseMessages(at path: String) -> [TranscriptDisplayMessage] {
         guard let session = loadSession(at: path) else { return [] }
+        return session.messages.flatMap(displayRows(for:))
+    }
 
-        var messages: [TranscriptDisplayMessage] = []
+    /// The transcript rows one message contributes. Shared by the whole-file
+    /// parse and page materialization, so a page is exactly the row the
+    /// whole-file parse produces.
+    private func displayRows(for message: GeminiChatMessage) -> [TranscriptDisplayMessage] {
+        var rows: [TranscriptDisplayMessage] = []
+        switch message.type {
+        case "user":
+            guard let cleaned = cleanUserText(message.text) else { return rows }
+            rows.append(TranscriptDisplayMessage(
+                id: message.id,
+                role: "user",
+                text: cleaned,
+                timestamp: message.timestamp
+            ))
 
-        for message in session.messages {
-            switch message.type {
-            case "user":
-                guard let cleaned = cleanUserText(message.text) else { continue }
-                messages.append(TranscriptDisplayMessage(
+        case "gemini":
+            if let text = normalizedText(message.text) {
+                rows.append(TranscriptDisplayMessage(
                     id: message.id,
-                    role: "user",
-                    text: cleaned,
+                    role: "assistant",
+                    text: text,
                     timestamp: message.timestamp
                 ))
+            }
 
-            case "gemini":
-                if let text = normalizedText(message.text) {
-                    messages.append(TranscriptDisplayMessage(
-                        id: message.id,
-                        role: "assistant",
-                        text: text,
-                        timestamp: message.timestamp
-                    ))
+            for toolCall in message.toolCalls {
+                var toolMessage = TranscriptDisplayMessage(
+                    id: "tool-\(toolCall.id)",
+                    role: "tool",
+                    text: toolSummary(for: toolCall),
+                    timestamp: message.timestamp,
+                    toolName: normalizedToolName(toolCall),
+                    toolDetail: toolDetail(for: toolCall)
+                )
+
+                if let args = toolCall.args as? [String: Any] {
+                    toolMessage.editOldString = args["old_string"] as? String
+                    toolMessage.editNewString = args["new_string"] as? String
                 }
 
-                for toolCall in message.toolCalls {
-                    var toolMessage = TranscriptDisplayMessage(
-                        id: "tool-\(toolCall.id)",
-                        role: "tool",
-                        text: toolSummary(for: toolCall),
-                        timestamp: message.timestamp,
-                        toolName: normalizedToolName(toolCall),
-                        toolDetail: toolDetail(for: toolCall)
-                    )
+                rows.append(toolMessage)
+            }
 
-                    if let args = toolCall.args as? [String: Any] {
-                        toolMessage.editOldString = args["old_string"] as? String
-                        toolMessage.editNewString = args["new_string"] as? String
-                    }
+        case "info":
+            if let text = normalizedText(message.text) {
+                rows.append(TranscriptDisplayMessage(
+                    id: message.id,
+                    role: "assistant",
+                    text: "[Info] \(text)",
+                    timestamp: message.timestamp
+                ))
+            }
 
-                    messages.append(toolMessage)
+        case "error":
+            if let text = normalizedText(message.text) {
+                rows.append(TranscriptDisplayMessage(
+                    id: message.id,
+                    role: "assistant",
+                    text: "[Error] \(text)",
+                    timestamp: message.timestamp
+                ))
+            }
+
+        default:
+            return rows
+        }
+        return rows
+    }
+
+    enum PagingError: Error {
+        /// A `.json` chat is one document with no per-row byte ranges; the host
+        /// falls back to its whole-file parse.
+        case wholeDocument
+    }
+
+    /// JSONL chats only. Pass one streams the file and keeps, per message id,
+    /// its first position and its latest record — a later record for the same
+    /// id replaces the message in place, exactly as `loadSession` does. Pass two
+    /// decodes only each winning record to emit rows, so a revision that
+    /// changes a message's tool calls stays exact.
+    func loadTranscriptOutline(at path: String) throws -> TranscriptOutline {
+        guard path.hasSuffix(".jsonl") else { throw PagingError.wholeDocument }
+        let reader = try TranscriptFileReader(path: path, includeFinalLine: true)
+        var sawHeader = false
+        var order: [String] = []
+        var latest: [String: TranscriptByteRange] = [:]
+
+        while let record = try reader.readNext() {
+            let end = reader.nextOffset
+            let range = TranscriptByteRange(
+                offset: end - Int64(record.count) - (reader.lastRecordWasTerminated ? 1 : 0),
+                length: Int64(record.count)
+            )
+            autoreleasepool {
+                guard !record.isEmpty,
+                      let json = try? JSONSerialization.jsonObject(with: record) as? [String: Any],
+                      json["$set"] == nil else { return }
+                if !sawHeader, json["sessionId"] as? String != nil {
+                    sawHeader = true
+                    return
                 }
-
-            case "info":
-                if let text = normalizedText(message.text) {
-                    messages.append(TranscriptDisplayMessage(
-                        id: message.id,
-                        role: "assistant",
-                        text: "[Info] \(text)",
-                        timestamp: message.timestamp
-                    ))
-                }
-
-            case "error":
-                if let text = normalizedText(message.text) {
-                    messages.append(TranscriptDisplayMessage(
-                        id: message.id,
-                        role: "assistant",
-                        text: "[Error] \(text)",
-                        timestamp: message.timestamp
-                    ))
-                }
-
-            default:
-                continue
+                guard let message = parseMessage(json) else { return }
+                if latest[message.id] == nil { order.append(message.id) }
+                latest[message.id] = range
             }
         }
 
+        let sources = [path: try TranscriptSourceCheckpoint.coveringWholeFile(reader.snapshot, at: path)]
+        // `loadSession` rejects a chat without a header; so does the outline.
+        guard sawHeader else { return TranscriptOutline(entries: [], sources: sources) }
+
+        let records = try TranscriptRecordReader(path: path)
+        defer { records.close() }
+        var entries: [TranscriptOutlineEntry] = []
+        for id in order {
+            try Task.checkCancellation()
+            guard let range = latest[id], let data = try records.read(range) else { continue }
+            autoreleasepool {
+                guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let message = parseMessage(json) else { return }
+                for row in displayRows(for: message) {
+                    entries.append(TranscriptOutlineEntry(
+                        id: row.id, role: row.role, toolName: row.toolName, timestamp: row.timestamp,
+                        locator: TranscriptRecordLocator(source: path, ranges: [range])
+                    ))
+                }
+            }
+        }
+        return TranscriptOutline(entries: entries, sources: sources)
+    }
+
+    func loadTranscriptPage(at path: String, entries: [TranscriptOutlineEntry]) throws -> [TranscriptDisplayMessage] {
+        guard !entries.isEmpty else { return [] }
+        let records = try TranscriptRecordReader(path: path)
+        defer { records.close() }
+        var messages: [TranscriptDisplayMessage] = []
+        for entry in entries {
+            try Task.checkCancellation()
+            guard let range = entry.locator.ranges.first, let data = try records.read(range) else { continue }
+            autoreleasepool {
+                guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let message = parseMessage(json),
+                      let row = displayRows(for: message).first(where: { $0.id == entry.id }) else { return }
+                messages.append(row)
+            }
+        }
         return messages
     }
 
@@ -518,7 +608,7 @@ final class GeminiTranscriptParser {
         }
     }
 
-    private func parseMessage(_ json: [String: Any]) -> GeminiChatMessage? {
+    func parseMessage(_ json: [String: Any]) -> GeminiChatMessage? {
         guard let type = json["type"] as? String else { return nil }
 
         let toolCalls = (json["toolCalls"] as? [[String: Any]] ?? []).map { tool in
@@ -581,7 +671,7 @@ final class GeminiTranscriptParser {
         )
     }
 
-    private func parseDate(_ raw: String?) -> Date? {
+    func parseDate(_ raw: String?) -> Date? {
         TranscriptParserCommons.parseISOTimestamp(raw)
     }
 
@@ -605,7 +695,7 @@ final class GeminiTranscriptParser {
         return nil
     }
 
-    private func normalizedText(_ raw: Any?) -> String? {
+    func normalizedText(_ raw: Any?) -> String? {
         guard let text = raw as? String else { return nil }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
@@ -618,16 +708,16 @@ final class GeminiTranscriptParser {
         return 0
     }
 
-    private func cleanUserText(_ text: String?) -> String? {
+    func cleanUserText(_ text: String?) -> String? {
         TitleSanitizer.sanitize(text)
     }
 
-    private func cleanSearchText(_ text: String?) -> String? {
+    func cleanSearchText(_ text: String?) -> String? {
         guard let text else { return nil }
         return TranscriptParserCommons.searchTextClean(text)
     }
 
-    private func searchText(for toolCall: GeminiToolCall) -> String? {
+    func searchText(for toolCall: GeminiToolCall) -> String? {
         var parts = [normalizedToolName(toolCall), toolSummary(for: toolCall)]
 
         if let args = toolCall.args as? [String: Any] {
@@ -653,11 +743,11 @@ final class GeminiTranscriptParser {
         return cleanSearchText(parts.joined(separator: "\n"))
     }
 
-    private func truncate(_ text: String, limit: Int) -> String {
+    func truncate(_ text: String, limit: Int) -> String {
         TranscriptParserCommons.truncate(text, limit: limit)
     }
 
-    private func fiveMinuteKey(for date: Date) -> Date {
+    func fiveMinuteKey(for date: Date) -> Date {
         TranscriptParserCommons.fiveMinuteSliceKey(for: date)
     }
 
@@ -675,7 +765,7 @@ final class GeminiTranscriptParser {
             + Double(tokens.cachedTokens) / perM * p.cacheRead
     }
 
-    private func normalizedToolName(_ toolCall: GeminiToolCall) -> String {
+    func normalizedToolName(_ toolCall: GeminiToolCall) -> String {
         let normalized = toolCall.name
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
@@ -690,7 +780,7 @@ final class GeminiTranscriptParser {
         return canonical
     }
 
-    private func toolSummary(for toolCall: GeminiToolCall) -> String {
+    func toolSummary(for toolCall: GeminiToolCall) -> String {
         if let args = toolCall.args as? [String: Any] {
             for key in ["cmd", "command", "pattern", "file_path", "path", "url", "query"] {
                 if let value = normalizedText(args[key]) {
@@ -716,7 +806,7 @@ final class GeminiTranscriptParser {
         return normalizedToolName(toolCall)
     }
 
-    private func toolActivitySummary(for toolCall: GeminiToolCall) -> String {
+    func toolActivitySummary(for toolCall: GeminiToolCall) -> String {
         let toolName = normalizedToolName(toolCall)
 
         if let args = toolCall.args as? [String: Any] {
@@ -785,7 +875,7 @@ final class GeminiTranscriptParser {
         return toolName
     }
 
-    private func toolDetail(for toolCall: GeminiToolCall) -> String? {
+    func toolDetail(for toolCall: GeminiToolCall) -> String? {
         var parts: [String] = []
 
         if let args = jsonString(from: toolCall.args) {

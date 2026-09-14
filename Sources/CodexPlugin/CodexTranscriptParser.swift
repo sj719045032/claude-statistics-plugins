@@ -364,82 +364,225 @@ final class CodexTranscriptParser {
         var toolMessageIndices: [String: Int] = [:]
         var toolResults: [String: String] = [:]
 
-        for (eventIndex, event) in readEventScope(at: path).events.enumerated() {
-            switch event.type {
-            case "response_item":
-                guard let payloadType = event.payload["type"] as? String else { continue }
-
-                if payloadType == "message" {
-                    let role = event.payload["role"] as? String
-                    let imagePaths = extractImagePaths(from: event.payload, transcriptPath: path, eventIndex: eventIndex)
-                    if role == "user" {
-                        let cleaned = extractMessageText(from: event.payload).flatMap(cleanUserText)
-                        guard cleaned != nil || !imagePaths.isEmpty else { continue }
-                        messages.append(TranscriptDisplayMessage(
-                            id: "msg-\(messages.count)",
-                            role: "user",
-                            text: cleaned ?? "",
-                            timestamp: event.timestamp,
-                            imagePaths: imagePaths
-                        ))
-                    } else if role == "assistant", let text = extractMessageText(from: event.payload) {
-                        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmed.isEmpty else { continue }
-                        messages.append(TranscriptDisplayMessage(
-                            id: "msg-\(messages.count)",
-                            role: "assistant",
-                            text: trimmed,
-                            timestamp: event.timestamp
-                        ))
+        for (eventIndex, record) in readEventScope(at: path).records.enumerated() {
+            autoreleasepool {
+                for row in transcriptRows(for: record.event, eventIndex: eventIndex,
+                                          recordOffset: record.range.offset, transcriptPath: path) {
+                    switch row {
+                    case .message(let message):
+                        messages.append(Self.stamped(message, id: "msg-\(messages.count)"))
+                    case .tool(let callId, let message):
+                        toolMessageIndices[callId] = messages.count
+                        messages.append(message)
+                    case .result(let callId, let text):
+                        toolResults[callId] = text
                     }
-                } else if payloadType == "function_call" {
-                    let callId = (event.payload["call_id"] as? String) ?? UUID().uuidString
-                    let rawName = (event.payload["name"] as? String) ?? "tool"
-                    let arguments = (event.payload["arguments"] as? String) ?? ""
-                    let descriptor = toolDescriptor(name: rawName, arguments: arguments)
-
-                    var message = TranscriptDisplayMessage(
-                        id: "tool-\(callId)",
-                        role: "tool",
-                        text: descriptor.summary,
-                        timestamp: event.timestamp,
-                        toolName: descriptor.toolName,
-                        toolDetail: descriptor.detail
-                    )
-                    message.editOldString = descriptor.oldString
-                    message.editNewString = descriptor.newString
-                    toolMessageIndices[callId] = messages.count
-                    messages.append(message)
-                } else if payloadType == "function_call_output",
-                          let callId = event.payload["call_id"] as? String,
-                          let output = event.payload["output"] as? String,
-                          !output.isEmpty {
-                    toolResults[callId] = output
                 }
-
-            case "event_msg":
-                guard let callId = event.payload["call_id"] as? String else { continue }
-
-                if let aggregated = event.payload["aggregated_output"] as? String, !aggregated.isEmpty {
-                    toolResults[callId] = aggregated
-                } else if let output = event.payload["output"] as? String, !output.isEmpty {
-                    toolResults[callId] = output
-                }
-
-            default:
-                continue
             }
         }
 
         for (callId, result) in toolResults {
             guard let index = toolMessageIndices[callId], messages.indices.contains(index) else { continue }
-            if let detail = messages[index].toolDetail, !detail.isEmpty {
-                messages[index].toolDetail = "\(detail)\n\n\(result)"
-            } else {
-                messages[index].toolDetail = result
+            messages[index] = Self.attaching(result, to: messages[index])
+        }
+
+        return messages
+    }
+
+    /// What one event contributes to the transcript before rows are linked.
+    /// `parseMessages`, the outline pass and page materialization all use it,
+    /// so a page is exactly the row the whole-file parse produces.
+    /// `recordOffset` backs the id of a `function_call` without a `call_id`:
+    /// positional rather than random, so every pass agrees on it.
+    private func transcriptRows(for event: Event, eventIndex: Int, recordOffset: Int64,
+                                transcriptPath: String) -> [CodexTranscriptRow] {
+        switch event.type {
+        case "response_item":
+            guard let payloadType = event.payload["type"] as? String else { return [] }
+
+            if payloadType == "message" {
+                let role = event.payload["role"] as? String
+                let imagePaths = extractImagePaths(from: event.payload, transcriptPath: transcriptPath, eventIndex: eventIndex)
+                if role == "user" {
+                    let cleaned = extractMessageText(from: event.payload).flatMap(cleanUserText)
+                    guard cleaned != nil || !imagePaths.isEmpty else { return [] }
+                    return [.message(TranscriptDisplayMessage(
+                        id: "",
+                        role: "user",
+                        text: cleaned ?? "",
+                        timestamp: event.timestamp,
+                        imagePaths: imagePaths
+                    ))]
+                } else if role == "assistant", let text = extractMessageText(from: event.payload) {
+                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return [] }
+                    return [.message(TranscriptDisplayMessage(
+                        id: "",
+                        role: "assistant",
+                        text: trimmed,
+                        timestamp: event.timestamp
+                    ))]
+                }
+                return []
+            } else if payloadType == "function_call" {
+                let callId = (event.payload["call_id"] as? String) ?? "at-\(recordOffset)"
+                let rawName = (event.payload["name"] as? String) ?? "tool"
+                let arguments = (event.payload["arguments"] as? String) ?? ""
+                let descriptor = toolDescriptor(name: rawName, arguments: arguments)
+
+                var message = TranscriptDisplayMessage(
+                    id: "tool-\(callId)",
+                    role: "tool",
+                    text: descriptor.summary,
+                    timestamp: event.timestamp,
+                    toolName: descriptor.toolName,
+                    toolDetail: descriptor.detail
+                )
+                message.editOldString = descriptor.oldString
+                message.editNewString = descriptor.newString
+                return [.tool(callId: callId, message)]
+            } else if payloadType == "function_call_output",
+                      let callId = event.payload["call_id"] as? String,
+                      let output = event.payload["output"] as? String,
+                      !output.isEmpty {
+                return [.result(callId: callId, text: output)]
+            }
+            return []
+
+        case "event_msg":
+            guard let callId = event.payload["call_id"] as? String else { return [] }
+            if let aggregated = event.payload["aggregated_output"] as? String, !aggregated.isEmpty {
+                return [.result(callId: callId, text: aggregated)]
+            }
+            if let output = event.payload["output"] as? String, !output.isEmpty {
+                return [.result(callId: callId, text: output)]
+            }
+            return []
+
+        default:
+            return []
+        }
+    }
+
+    private static func stamped(_ message: TranscriptDisplayMessage, id: String) -> TranscriptDisplayMessage {
+        var copy = TranscriptDisplayMessage(
+            id: id, role: message.role, text: message.text, timestamp: message.timestamp,
+            toolName: message.toolName, toolDetail: message.toolDetail, imagePaths: message.imagePaths
+        )
+        copy.editOldString = message.editOldString
+        copy.editNewString = message.editNewString
+        return copy
+    }
+
+    /// A tool row shows its call's own detail followed by its result.
+    private static func attaching(_ result: String, to message: TranscriptDisplayMessage) -> TranscriptDisplayMessage {
+        var copy = message
+        if let detail = copy.toolDetail, !detail.isEmpty {
+            copy.toolDetail = "\(detail)\n\n\(result)"
+        } else {
+            copy.toolDetail = result
+        }
+        return copy
+    }
+
+    // MARK: - Bounded transcript detail
+
+    /// One streaming pass over the rollout's scope emitting row identity and
+    /// the bytes each row came from. `token` carries the row's event index,
+    /// which names cached inline images; a page cannot recover it from the
+    /// record alone.
+    func loadTranscriptOutline(at path: String) throws -> TranscriptOutline {
+        let before = try TranscriptFileSnapshot.read(at: path)
+        var entries: [TranscriptOutlineEntry] = []
+        var toolEntryIndices: [String: Int] = [:]
+        var resultRanges: [String: TranscriptByteRange] = [:]
+
+        for (eventIndex, record) in readEventScope(at: path).records.enumerated() {
+            try Task.checkCancellation()
+            autoreleasepool {
+                for row in transcriptRows(for: record.event, eventIndex: eventIndex,
+                                          recordOffset: record.range.offset, transcriptPath: path) {
+                    let locator = TranscriptRecordLocator(source: path, ranges: [record.range])
+                    switch row {
+                    case .message(let message):
+                        entries.append(TranscriptOutlineEntry(
+                            id: "msg-\(entries.count)", role: message.role, timestamp: message.timestamp,
+                            locator: locator, token: String(eventIndex)
+                        ))
+                    case .tool(let callId, let message):
+                        toolEntryIndices[callId] = entries.count
+                        entries.append(TranscriptOutlineEntry(
+                            id: message.id, role: "tool", toolName: message.toolName, timestamp: message.timestamp,
+                            locator: locator, token: String(eventIndex)
+                        ))
+                    case .result(let callId, _):
+                        // The whole-file parse lets the last result win.
+                        resultRanges[callId] = record.range
+                    }
+                }
             }
         }
 
+        for (callId, range) in resultRanges {
+            guard let index = toolEntryIndices[callId] else { continue }
+            let old = entries[index]
+            entries[index] = TranscriptOutlineEntry(
+                id: old.id, role: old.role, toolName: old.toolName, timestamp: old.timestamp,
+                locator: TranscriptRecordLocator(source: path, ranges: old.locator.ranges + [range]),
+                token: old.token
+            )
+        }
+
+        let after = try TranscriptFileSnapshot.read(at: path)
+        guard after.hasSameIdentity(as: before), after.size >= before.size else {
+            throw TranscriptFileReader.ReadError.changedDuringRead
+        }
+        return TranscriptOutline(entries: entries, sources: [path: try .coveringWholeFile(before, at: path)])
+    }
+
+    /// Rebuild exactly these rows from exactly their records.
+    func loadTranscriptPage(at path: String, entries: [TranscriptOutlineEntry]) throws -> [TranscriptDisplayMessage] {
+        guard !entries.isEmpty else { return [] }
+        let reader = try TranscriptRecordReader(path: path)
+        defer { reader.close() }
+        var messages: [TranscriptDisplayMessage] = []
+        messages.reserveCapacity(entries.count)
+
+        for entry in entries {
+            try Task.checkCancellation()
+            guard let callRange = entry.locator.ranges.first,
+                  let callData = try reader.read(callRange) else { continue }
+            let eventIndex = entry.token.flatMap(Int.init) ?? 0
+            var rebuilt: TranscriptDisplayMessage?
+            var resultText: String?
+            let resultRange = entry.role == "tool" && entry.locator.ranges.count > 1 ? entry.locator.ranges.last : nil
+            let resultData = try resultRange.flatMap { try reader.read($0) }
+
+            autoreleasepool {
+                guard let event = Self.decodeEvent(callData) else { return }
+                for row in transcriptRows(for: event, eventIndex: eventIndex,
+                                          recordOffset: callRange.offset, transcriptPath: path) {
+                    if case .message(let message) = row, entry.role != "tool" {
+                        rebuilt = Self.stamped(message, id: entry.id)
+                        break
+                    }
+                    if case .tool(_, let message) = row, message.id == entry.id {
+                        rebuilt = message
+                        break
+                    }
+                }
+                guard let resultRange, let resultData, let resultEvent = Self.decodeEvent(resultData) else { return }
+                let callId = String(entry.id.dropFirst("tool-".count))
+                for row in transcriptRows(for: resultEvent, eventIndex: eventIndex,
+                                          recordOffset: resultRange.offset, transcriptPath: path) {
+                    if case .result(let id, let text) = row, id == callId { resultText = text }
+                }
+            }
+
+            guard var message = rebuilt else { continue }
+            if let resultText { message = Self.attaching(resultText, to: message) }
+            messages.append(message)
+        }
         return messages
     }
 
@@ -547,25 +690,55 @@ final class CodexTranscriptParser {
         }
     }
 
-    private func readEvents(at path: String) -> [Event] {
-        guard let data = FileManager.default.contents(atPath: path) else { return [] }
-        let content = String(decoding: data, as: UTF8.self)
-
-        return content
-            .components(separatedBy: "\n")
-            .compactMap { line in
-                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty,
-                      let lineData = trimmed.data(using: .utf8),
-                      let json = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
-                      let type = json["type"] as? String else {
-                    return nil
-                }
-
-                let payload = json["payload"] as? [String: Any] ?? [:]
-                let timestamp = TranscriptParserCommons.parseISOTimestamp(json["timestamp"] as? String)
-                return Event(type: type, timestamp: timestamp, payload: payload)
+    /// Streams a rollout's records with the bytes each came from. Memory is
+    /// bounded by the largest record and whatever the caller retains — the
+    /// previous form materialized the whole file three times over (a `Data`, a
+    /// `String`, a `[String]` of every line) before decoding every line into a
+    /// retained `[Event]`, which for a hundreds-of-megabyte rollout is gigabytes
+    /// of peak footprint.
+    private func readEventRecords(at path: String) -> AnySequence<EventRecord> {
+        AnySequence { () -> AnyIterator<EventRecord> in
+            guard let reader = try? TranscriptFileReader(path: path, includeFinalLine: true) else {
+                return AnyIterator { nil }
             }
+            return AnyIterator {
+                while true {
+                    // `JSONSerialization` hands back autoreleased Foundation
+                    // objects. Without a pool per record they accumulate for
+                    // the whole rollout, which is most of the peak footprint —
+                    // the retained payloads survive the drain, the parse
+                    // garbage does not.
+                    var decoded: EventRecord?
+                    var reachedEnd = false
+                    autoreleasepool {
+                        guard let record = try? reader.readNext() else {
+                            reachedEnd = true
+                            return
+                        }
+                        let end = reader.nextOffset
+                        let start = end - Int64(record.count) - (reader.lastRecordWasTerminated ? 1 : 0)
+                        guard let event = Self.decodeEvent(record) else { return }
+                        decoded = EventRecord(event: event,
+                                              range: TranscriptByteRange(offset: start, length: Int64(record.count)))
+                    }
+                    if reachedEnd { return nil }
+                    if let decoded { return decoded }
+                }
+            }
+        }
+    }
+
+    private func readEvents(at path: String) -> AnySequence<Event> {
+        AnySequence(readEventRecords(at: path).lazy.map(\.event))
+    }
+
+    private static func decodeEvent(_ record: Data) -> Event? {
+        guard !record.isEmpty,
+              let json = try? JSONSerialization.jsonObject(with: record) as? [String: Any],
+              let type = json["type"] as? String else { return nil }
+        let payload = json["payload"] as? [String: Any] ?? [:]
+        let timestamp = TranscriptParserCommons.parseISOTimestamp(json["timestamp"] as? String)
+        return Event(type: type, timestamp: timestamp, payload: payload)
     }
 
     /// Forked Codex subagents persist the parent's completed rollout as an
@@ -578,28 +751,63 @@ final class CodexTranscriptParser {
     /// the first inter-agent `NEW_TASK` message is the stable ownership marker.
     /// Start at its immediately preceding `task_started` event so the child's
     /// `turn_context` (and therefore model attribution) remains available.
+    /// `session_meta` is the rollout's first record; this reads a bounded head
+    /// rather than the whole file to find it.
+    private static let scopeHeadRecords = 32
+
     private func readEventScope(at path: String) -> EventScope {
-        let events = readEvents(at: path)
-        guard let sessionMeta = events.first(where: { $0.type == "session_meta" }),
+        let head = Array(readEvents(at: path).prefix(Self.scopeHeadRecords))
+        guard let sessionMeta = head.first(where: { $0.type == "session_meta" }),
               (sessionMeta.payload["thread_source"] as? String) == "subagent",
               let forkedFromID = sessionMeta.payload["forked_from_id"] as? String,
               !forkedFromID.isEmpty else {
-            return EventScope(events: events, usesPerRequestTokenUsage: false)
+            return EventScope(records: readEventRecords(at: path), usesPerRequestTokenUsage: false)
         }
 
-        guard let markerIndex = events.firstIndex(where: isNewSubagentTask) else {
-            // The child can be scanned between file creation and task delivery.
-            // Returning no events keeps inherited parent history out of caches;
-            // the watcher reparses once NEW_TASK is appended.
-            return EventScope(events: [], usesPerRequestTokenUsage: true)
-        }
+        return EventScope(records: forkedChildRecords(at: path), usesPerRequestTokenUsage: true)
+    }
 
-        let prefix = events[..<markerIndex]
-        let startIndex = prefix.lastIndex(where: isTaskStarted) ?? markerIndex
-        return EventScope(
-            events: Array(events[startIndex...]),
-            usesPerRequestTokenUsage: true
-        )
+    /// The child's own events: everything from the last `task_started` before
+    /// the first `NEW_TASK` marker, or from the marker itself when the rollout
+    /// has none. Nothing is emitted until the marker is found, so a child
+    /// scanned between file creation and task delivery yields no events and the
+    /// watcher reparses once `NEW_TASK` is appended.
+    ///
+    /// Retains only the events since the last `task_started` — never more than
+    /// the scope it is about to emit.
+    private func forkedChildRecords(at path: String) -> AnySequence<EventRecord> {
+        AnySequence { [self] () -> AnyIterator<EventRecord> in
+            let upstream = readEventRecords(at: path).makeIterator()
+            var sinceTaskStarted: [EventRecord] = []
+            var sawTaskStarted = false
+            var reachedMarker = false
+            var flush: [EventRecord] = []
+            var flushIndex = 0
+
+            return AnyIterator {
+                while true {
+                    if flushIndex < flush.count {
+                        defer { flushIndex += 1 }
+                        return flush[flushIndex]
+                    }
+                    guard let record = upstream.next() else { return nil }
+                    if reachedMarker { return record }
+
+                    if self.isTaskStarted(record.event) {
+                        sawTaskStarted = true
+                        sinceTaskStarted = [record]
+                        continue
+                    }
+                    if sawTaskStarted { sinceTaskStarted.append(record) }
+                    if self.isNewSubagentTask(record.event) {
+                        reachedMarker = true
+                        flush = sawTaskStarted ? sinceTaskStarted : [record]
+                        flushIndex = 0
+                        sinceTaskStarted = []
+                    }
+                }
+            }
+        }
     }
 
     private func isNewSubagentTask(_ event: Event) -> Bool {
@@ -987,9 +1195,26 @@ private struct Event {
     let payload: [String: Any]
 }
 
+/// One decoded rollout record and the bytes it came from.
+private struct EventRecord {
+    let event: Event
+    let range: TranscriptByteRange
+}
+
 private struct EventScope {
-    let events: [Event]
+    /// Lazy: iterating it streams the rollout.
+    let records: AnySequence<EventRecord>
     let usesPerRequestTokenUsage: Bool
+
+    var events: AnySequence<Event> { AnySequence(records.lazy.map(\.event)) }
+}
+
+/// What one event contributes to the transcript before rows are linked.
+private enum CodexTranscriptRow {
+    /// A user or assistant row; its id comes from its position.
+    case message(TranscriptDisplayMessage)
+    case tool(callId: String, TranscriptDisplayMessage)
+    case result(callId: String, text: String)
 }
 
 private struct ToolDescriptor {
@@ -1000,7 +1225,7 @@ private struct ToolDescriptor {
     var newString: String? = nil
 }
 
-private struct UsageSnapshot {
+private struct UsageSnapshot: Codable {
     let inputTokens: Int
     let cachedInputTokens: Int
     let outputTokens: Int
@@ -1104,5 +1329,203 @@ private extension String {
     func stripPrefix(_ prefix: String) -> String? {
         guard hasPrefix(prefix) else { return nil }
         return String(dropFirst(prefix.count))
+    }
+}
+
+// MARK: - Durable streaming statistics and index
+
+private struct CodexCheckpointState: Codable {
+    var stats = SessionStats()
+    var topic: String?
+    var previousUsage: UsageSnapshot?
+    var hasSessionMeta = false
+    var isForkedSubagent = false
+    var ownsTask = false
+    // Before NEW_TASK, retain only a byte pointer, never inherited messages.
+    var pendingTaskOffset: Int64?
+}
+
+extension CodexTranscriptParser {
+    static var checkpointRevision: String { "codex-checkpoint-1|\(TimeZone.current.identifier)" }
+
+    func parseCheckpoint(at path: String, checkpoint: SessionParseCheckpoint?) throws -> CheckpointedSessionUpdate? {
+        try Task.checkCancellation()
+        let snapshot = try TranscriptFileSnapshot.read(at: path)
+        var previous = checkpoint?.parserRevision == Self.checkpointRevision ? checkpoint : nil
+        if previous?.sources[path]?.snapshot == snapshot { return nil }
+        var state = CodexCheckpointState()
+        if let data = previous?.state, let decoded = try? JSONDecoder().decode(CodexCheckpointState.self, from: data) {
+            state = decoded
+        } else { previous = nil }
+        let reader = try CheckpointedJSONLReader(path: path, checkpoint: previous?.sources[path])
+        guard reader.snapshot == snapshot else { throw TranscriptFileReader.ReadError.changedDuringRead }
+        if !reader.isIncremental { state = CodexCheckpointState() }
+        let timestamps = TranscriptTimestampParser()
+        var upserts: [String: IdentifiedSearchIndexMessage] = [:]
+        var ownershipReadBytes: Int64 = 0
+
+        func event(_ json: [String: Any]) -> Event? {
+            guard let type = json["type"] as? String else { return nil }
+            return Event(type: type, timestamp: timestamps.date(json["timestamp"] as? String),
+                         payload: json["payload"] as? [String: Any] ?? [:])
+        }
+        func consume(_ event: Event, at offset: Int64) {
+            accumulateCheckpoint(event, state: &state)
+            if let entry = checkpointSearchEntry(event, offset: offset) { upserts[entry.id] = entry }
+        }
+
+        // Reading a record's bridged payload creates autoreleased Foundation
+        // objects. Draining them per record keeps the peak proportional to one
+        // record — a rollout whose biggest records are tens of megabytes
+        // otherwise accumulates the whole file's worth.
+        func handle(_ record: CheckpointedJSONLReader.Record) throws {
+            guard let value = event(record.value) else { return }
+            if value.type == "session_meta", !state.hasSessionMeta {
+                state.hasSessionMeta = true
+                state.isForkedSubagent = (value.payload["thread_source"] as? String) == "subagent" &&
+                    !(value.payload["forked_from_id"] as? String ?? "").isEmpty
+                if state.isForkedSubagent {
+                    state.stats = SessionStats()
+                    state.topic = nil
+                    state.previousUsage = nil
+                    upserts.removeAll()
+                }
+            }
+            if state.isForkedSubagent && !state.ownsTask {
+                if isTaskStarted(value) { state.pendingTaskOffset = record.offset }
+                guard isNewSubagentTask(value) else { return }
+                state.ownsTask = true
+                // The ownership marker can arrive in a later watcher batch.
+                // Replay only its preceding task preamble to retain turn_context
+                // and timestamps; the potentially huge inherited prefix is skipped.
+                if let start = state.pendingTaskOffset {
+                    let preamble = try TranscriptFileReader(path: path, fromOffset: start, includeFinalLine: true)
+                    guard preamble.snapshot == snapshot else { throw TranscriptFileReader.ReadError.changedDuringRead }
+                    while preamble.nextOffset < record.offset {
+                        let offset = preamble.nextOffset
+                        guard let data = try preamble.readNext() else { break }
+                        autoreleasepool {
+                            if let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                               let prior = event(raw) {
+                                consume(prior, at: offset)
+                            }
+                        }
+                    }
+                    try preamble.validateSnapshot()
+                    ownershipReadBytes += preamble.bytesRead
+                }
+                state.pendingTaskOffset = nil
+            }
+            consume(value, at: record.offset)
+        }
+
+        while let record = try reader.readNext() {
+            try autoreleasepool { try handle(record) }
+        }
+        let source = try reader.finish()
+        state.stats.precomputeAggregates()
+        let stats = state.stats
+        var quick = SessionQuickStats(startTime: stats.startTime, model: stats.model == "Unknown" ? nil : stats.model,
+                                      topic: state.topic, latestProgressNote: stats.latestProgressNote,
+                                      latestProgressNoteAt: stats.latestProgressNoteAt, lastPrompt: stats.lastPrompt,
+                                      lastPromptAt: stats.lastPromptAt, lastOutputPreview: stats.lastOutputPreview,
+                                      lastOutputPreviewAt: stats.lastOutputPreviewAt, lastToolName: stats.lastToolName,
+                                      lastToolSummary: stats.lastToolSummary, lastToolDetail: stats.lastToolDetail,
+                                      lastToolAt: stats.lastToolAt, messageCount: stats.userMessageCount + stats.assistantMessageCount,
+                                      userMessageCount: stats.userMessageCount, totalTokens: stats.totalTokens)
+        for (model, usage) in stats.modelBreakdown {
+            quick.estimatedCost += CodexCostEstimator.estimate(model: model, inputTokens: usage.inputTokens,
+                                                             outputTokens: usage.outputTokens, cacheCreation5mTokens: 0,
+                                                             cacheCreation1hTokens: 0, cacheCreationTotalTokens: 0,
+                                                             cacheReadTokens: usage.cacheReadTokens)
+        }
+        let entries = upserts.keys.sorted().compactMap { upserts[$0] }
+        return .init(stats: stats, quickStats: quick,
+                     searchIndex: reader.isIncremental ? .update(upserting: entries, removing: []) : .replaceIdentified(entries),
+                     checkpoint: .init(parserRevision: Self.checkpointRevision, sources: [path: source], state: try JSONEncoder().encode(state)),
+                     bytesRead: reader.bytesRead + ownershipReadBytes)
+    }
+
+    private func accumulateCheckpoint(_ event: Event, state: inout CodexCheckpointState) {
+        if let time = event.timestamp {
+            state.stats.startTime = min(state.stats.startTime ?? time, time)
+            state.stats.endTime = max(state.stats.endTime ?? time, time)
+        }
+        let payload = event.payload
+        switch event.type {
+        case "turn_context":
+            if let model = payload["model"] as? String, !model.isEmpty { state.stats.model = model }
+        case "response_item":
+            let type = payload["type"] as? String
+            if type == "message" {
+                if (payload["role"] as? String) == "user", let text = extractMessageText(from: payload), let cleaned = cleanUserText(text) {
+                    state.stats.userMessageCount += 1
+                    if state.topic == nil { state.topic = cleaned }
+                    state.stats.lastPrompt = truncate(cleaned, limit: 200)
+                    state.stats.lastPromptAt = event.timestamp
+                    if let time = event.timestamp { state.stats.fiveMinSlices[fiveMinuteKey(for: time), default: DaySlice()].messageCount += 1 }
+                } else if (payload["role"] as? String) == "assistant" {
+                    state.stats.assistantMessageCount += 1
+                    if let text = extractMessageText(from: payload)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                        let preview = truncate(text, limit: Self.assistantPreviewLimit)
+                        if isCodexCommentary(payload: payload) {
+                            state.stats.latestProgressNote = preview
+                            state.stats.latestProgressNoteAt = event.timestamp
+                        } else {
+                            state.stats.lastOutputPreview = preview
+                            state.stats.lastOutputPreviewAt = event.timestamp
+                        }
+                    }
+                }
+            } else if type == "function_call", let name = payload["name"] as? String, let time = event.timestamp {
+                let descriptor = toolDescriptor(name: name, arguments: payload["arguments"] as? String ?? "")
+                state.stats.lastToolName = descriptor.toolName
+                state.stats.lastToolSummary = toolActivitySummary(for: descriptor)
+                state.stats.lastToolDetail = descriptor.detail.map { truncate($0, limit: 400) }
+                state.stats.lastToolAt = time
+                state.stats.fiveMinSlices[fiveMinuteKey(for: time), default: DaySlice()].toolUseCounts[descriptor.toolName, default: 0] += 1
+            }
+        case "event_msg":
+            if isCodexAgentCommentary(payload: payload), let text = commentaryText(from: payload)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                state.stats.latestProgressNote = truncate(text, limit: Self.assistantPreviewLimit)
+                state.stats.latestProgressNoteAt = event.timestamp
+            }
+            guard let usage = tokenUsage(from: payload) else { return }
+            let context = usage.last.inputTokens + usage.last.cachedInputTokens
+            if context > 0 { state.stats.contextTokens = context }
+            let delta = state.isForkedSubagent ? usage.last : usage.total.delta(from: state.previousUsage)
+            state.previousUsage = usage.total
+            guard delta.totalTokens > 0, let time = event.timestamp else { return }
+            state.stats.fiveMinSlices[fiveMinuteKey(for: time), default: DaySlice()].merge(
+                DaySlice(totalInputTokens: delta.inputTokens, totalOutputTokens: delta.outputTokens,
+                         cacheReadTokens: delta.cachedInputTokens, messageCount: 1,
+                         modelBreakdown: [state.stats.model: ModelTokenStats(inputTokens: delta.inputTokens,
+                                                                          outputTokens: delta.outputTokens,
+                                                                          cacheReadTokens: delta.cachedInputTokens, messageCount: 1)]))
+        default: break
+        }
+    }
+
+    private func checkpointSearchEntry(_ event: Event, offset: Int64) -> IdentifiedSearchIndexMessage? {
+        let payload = event.payload
+        var id = "record:\(offset)"
+        let role: String
+        let content: String?
+        if event.type == "response_item", (payload["type"] as? String) == "message",
+           let value = payload["role"] as? String, value == "user" || value == "assistant" {
+            role = value
+            content = extractMessageText(from: payload).flatMap(cleanSearchText)
+        } else if event.type == "response_item", (payload["type"] as? String) == "function_call" {
+            role = "tool"
+            content = searchTextForTool(name: payload["name"] as? String ?? "tool", arguments: payload["arguments"] as? String ?? "")
+        } else if event.type == "event_msg" || (event.type == "response_item" && (payload["type"] as? String) == "function_call_output"),
+                  let callID = payload["call_id"] as? String,
+                  let output = (payload["aggregated_output"] as? String) ?? (payload["output"] as? String) {
+            id = "tool-result:\(callID)"
+            role = "tool"
+            content = cleanSearchText(String(output.prefix(500)))
+        } else { return nil }
+        guard let content else { return nil }
+        return .init(id: id, message: .init(role: role, content: content, timestamp: event.timestamp))
     }
 }

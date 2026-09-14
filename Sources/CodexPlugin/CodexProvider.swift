@@ -1,7 +1,7 @@
 import Foundation
 import ClaudeStatisticsKit
 
-final class CodexProvider: SessionDataProvider, UsageProvider, AccountProvider, HookProvider, SessionLauncher, @unchecked Sendable {
+final class CodexProvider: SessionDataProvider, CheckpointedSessionDataProvider, PagedTranscriptProvider, UsageProvider, AccountProvider, HookProvider, SessionLauncher, @unchecked Sendable {
     static let shared = CodexProvider()
 
     var providerId: String { "codex" }
@@ -53,13 +53,7 @@ final class CodexProvider: SessionDataProvider, UsageProvider, AccountProvider, 
             path: rootPath,
             debounceSeconds: 2.0,
             fileFilter: { path in
-                if path.contains("/sessions/") && path.hasSuffix(".jsonl") {
-                    return true
-                }
-                let fileName = (path as NSString).lastPathComponent
-                return fileName == "state_5.sqlite" ||
-                    fileName == "state_5.sqlite-wal" ||
-                    fileName == "state_5.sqlite-shm"
+                CodexSessionScanner.isRolloutPath(path) || CodexSessionScanner.isStateDatabasePath(path)
             },
             onChange: onChange
         )
@@ -67,18 +61,16 @@ final class CodexProvider: SessionDataProvider, UsageProvider, AccountProvider, 
 
     func changedSessionIds(for changedPaths: Set<String>) -> Set<String> {
         Set(changedPaths.compactMap { path in
-            guard path.contains("/sessions/") else { return nil }
+            guard CodexSessionScanner.isRolloutPath(path) else { return nil }
             return CodexSessionScanner.sessionId(forRolloutPath: path)
         })
     }
 
+    /// Transcript changes arrive as rollout paths and take the host's
+    /// per-session path; only a change to what a scan consumes rebuilds the
+    /// session list. See `CodexSessionScanner.needsRescan(for:)`.
     func shouldRescanSessions(for changedPaths: Set<String>) -> Bool {
-        changedPaths.contains { path in
-            let fileName = (path as NSString).lastPathComponent
-            return fileName == "state_5.sqlite" ||
-                fileName == "state_5.sqlite-wal" ||
-                fileName == "state_5.sqlite-shm"
-        }
+        CodexSessionScanner.shared.needsRescan(for: changedPaths)
     }
 
     func parseQuickStats(at path: String) -> SessionQuickStats {
@@ -87,6 +79,12 @@ final class CodexProvider: SessionDataProvider, UsageProvider, AccountProvider, 
 
     func parseSession(at path: String) -> SessionStats {
         CodexTranscriptParser.shared.parseSession(at: path)
+    }
+
+    var checkpointParserRevision: String { CodexTranscriptParser.checkpointRevision }
+
+    func parseSessionUpdate(at path: String, checkpoint: SessionParseCheckpoint?) throws -> CheckpointedSessionUpdate? {
+        try CodexTranscriptParser.shared.parseCheckpoint(at: path, checkpoint: checkpoint)
     }
 
     func parseSessionIncremental(
@@ -101,6 +99,14 @@ final class CodexProvider: SessionDataProvider, UsageProvider, AccountProvider, 
 
     func parseMessages(at path: String) -> [TranscriptDisplayMessage] {
         CodexTranscriptParser.shared.parseMessages(at: path)
+    }
+
+    func loadTranscriptOutline(at path: String) throws -> TranscriptOutline {
+        try CodexTranscriptParser.shared.loadTranscriptOutline(at: path)
+    }
+
+    func loadTranscriptPage(at path: String, entries: [TranscriptOutlineEntry]) throws -> [TranscriptDisplayMessage] {
+        try CodexTranscriptParser.shared.loadTranscriptPage(at: path, entries: entries)
     }
 
     func parseSearchIndexMessages(at path: String) -> [SearchIndexMessage] {
