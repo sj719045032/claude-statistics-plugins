@@ -32,6 +32,71 @@ settingGroups:
       SWIFT_STRICT_CONCURRENCY: minimal
 
 targets:
+  AntigravityAppPlugin:
+    type: bundle
+    platform: macOS
+    sources:
+      - path: Sources/AntigravityAppPlugin
+    dependencies:
+      - package: ClaudeStatisticsKit
+        product: ClaudeStatisticsKit
+    info:
+      path: Sources/AntigravityAppPlugin/Info.plist
+      properties:
+        CFBundleIdentifier: com.tinystone.AntigravityAppPlugin
+        CFBundleName: AntigravityAppPlugin
+        CFBundleExecutable: AntigravityAppPlugin
+        CFBundlePackageType: BNDL
+        NSPrincipalClass: AntigravityAppPlugin
+        CSPluginManifest:
+          id: com.google.antigravity
+          kind: terminal
+          displayName: Antigravity App
+          version: 1.0.0
+          minHostAPIVersion: 0.1.0
+          permissions: []
+          principalClass: AntigravityAppPlugin
+          category: terminal
+    settings:
+      groups: [pluginBundle]
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.tinystone.AntigravityAppPlugin
+        PRODUCT_NAME: AntigravityAppPlugin
+
+  AntigravityPlugin:
+    type: bundle
+    platform: macOS
+    sources:
+      - path: Sources/AntigravityPlugin
+    dependencies:
+      - package: ClaudeStatisticsKit
+        product: ClaudeStatisticsKit
+    info:
+      path: Sources/AntigravityPlugin/Info.plist
+      properties:
+        CFBundleIdentifier: com.tinystone.AntigravityPlugin
+        CFBundleName: AntigravityPlugin
+        CFBundleExecutable: AntigravityPlugin
+        CFBundlePackageType: BNDL
+        NSPrincipalClass: AntigravityPlugin
+        CSPluginManifest:
+          id: com.google.antigravity.provider
+          kind: provider
+          displayName: Antigravity
+          version: 1.0.0
+          minHostAPIVersion: 0.5.0
+          permissions:
+            - filesystemHome
+            - network
+          principalClass: AntigravityPlugin
+          iconAsset: AntigravityProviderIcon
+          category: provider
+    settings:
+      groups: [pluginBundle]
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.tinystone.AntigravityPlugin
+        PRODUCT_NAME: AntigravityPlugin
+
   AlacrittyPlugin:
     type: bundle
     platform: macOS
@@ -189,40 +254,6 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.tinystone.CursorPlugin
         PRODUCT_NAME: CursorPlugin
-
-  GeminiPlugin:
-    type: bundle
-    platform: macOS
-    sources:
-      - path: Sources/GeminiPlugin
-    dependencies:
-      - package: ClaudeStatisticsKit
-        product: ClaudeStatisticsKit
-    info:
-      path: Sources/GeminiPlugin/Info.plist
-      properties:
-        CFBundleIdentifier: com.tinystone.GeminiPlugin
-        CFBundleName: GeminiPlugin
-        CFBundleExecutable: GeminiPlugin
-        CFBundlePackageType: BNDL
-        NSPrincipalClass: GeminiPlugin
-        CSPluginManifest:
-          id: com.google.gemini
-          kind: provider
-          displayName: Gemini
-          version: 1.2.0
-          minHostAPIVersion: 0.5.0
-          permissions:
-            - filesystemHome
-            - network
-          principalClass: GeminiPlugin
-          iconAsset: GeminiProviderIcon
-          category: provider
-    settings:
-      groups: [pluginBundle]
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.tinystone.GeminiPlugin
-        PRODUCT_NAME: GeminiPlugin
 
   GhosttyPlugin:
     type: bundle

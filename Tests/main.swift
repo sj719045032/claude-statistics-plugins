@@ -253,6 +253,7 @@ if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--compare" {
 }
 
 let suite = XCTestSuite(name: "ProviderParserTests")
+suite.addTest(AntigravityCheckpointTests.defaultTestSuite)
 suite.addTest(GeminiCheckpointTests.defaultTestSuite)
 suite.addTest(CodexCheckpointTests.defaultTestSuite)
 suite.addTest(CodexMetadataRescanTests.defaultTestSuite)

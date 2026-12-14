@@ -24,25 +24,43 @@
       ]
     },
     {
-      "id": "com.google.gemini",
-      "name": "Gemini",
-      "description": "Google Gemini CLI adapter: session scanning, transcript parsing, usage, pricing, account switching, status line and hook integration.",
+      "id": "com.google.antigravity.provider",
+      "name": "Antigravity",
+      "description": "Google Antigravity (Desktop, IDE, and agy CLI) adapter: conversation scanning, streaming transcript parsing, token & cost analytics, live quota tracking via agy usage, and lifecycle hook integration.",
       "descriptionLocalized": {
-        "en": "Google Gemini CLI adapter: session scanning, transcript parsing, usage, pricing, account switching, status line and hook integration.",
-        "zh-Hans": "Google Gemini CLI 适配器:会话扫描、转录解析、用量、定价、账号切换、状态栏与 hook 集成。"
+        "en": "Google Antigravity (Desktop, IDE, and agy CLI) adapter: conversation scanning, streaming transcript parsing, token & cost analytics, live quota tracking via agy usage, and lifecycle hook integration.",
+        "zh-Hans": "Google Antigravity(桌面端、IDE 与 agy CLI)适配器:会话扫描、流式转录解析、Token 与费用统计、通过 agy usage 同步实时配额、生命周期 Hook 集成。"
       },
       "author": "Stone",
       "homepage": "https://github.com/sj719045032/claude-statistics",
       "category": "provider",
-      "version": "1.2.0",
+      "version": "1.0.0",
       "minHostAPIVersion": "0.5.0",
-      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.3.9/GeminiPlugin.csplugin.zip",
-      "sha256": "d857dcf12faa56c37e6c7d0a7dff369e73d13d8a319a1e2e2aadf7ed2e8771d3",
+      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.3.9/AntigravityPlugin.csplugin.zip",
+      "sha256": "",
       "iconURL": null,
       "permissions": [
         "filesystemHome",
         "network"
       ]
+    },
+    {
+      "id": "com.google.antigravity",
+      "name": "Antigravity App",
+      "description": "Focus Antigravity desktop app and launch workspaces.",
+      "descriptionLocalized": {
+        "en": "Focus Antigravity desktop app and launch workspaces.",
+        "zh-Hans": "聚焦 Antigravity 桌面端并打开工作区。"
+      },
+      "author": "Stone",
+      "homepage": "https://github.com/sj719045032/claude-statistics",
+      "category": "terminal",
+      "version": "1.0.0",
+      "minHostAPIVersion": "0.1.0",
+      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.3.9/AntigravityAppPlugin.csplugin.zip",
+      "sha256": "",
+      "iconURL": null,
+      "permissions": []
     },
     {
       "id": "com.openai.codex",

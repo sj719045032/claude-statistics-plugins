@@ -19,6 +19,7 @@ xcrun swiftc -O -g -swift-version 5 -target "$(uname -m)-apple-macosx14.0" \
     -Xlinker -rpath -Xlinker "${SDK_ROOT}" \
     -Xlinker -rpath -Xlinker "${PLATFORM_ROOT}/Developer/Library/Frameworks" \
     -Xlinker -rpath -Xlinker "${PLATFORM_ROOT}/Developer/usr/lib" \
+    "${REPO_ROOT}"/Sources/AntigravityPlugin/*.swift \
     "${REPO_ROOT}"/Sources/GeminiPlugin/*.swift \
     "${REPO_ROOT}"/Sources/CodexPlugin/*.swift \
     "${REPO_ROOT}"/Tests/*.swift -o "${TEST_BUILD}/ProviderParserTests"
