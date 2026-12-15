@@ -37,7 +37,8 @@ public final class AntigravityPlugin: NSObject, ProviderPlugin, ProviderHookNorm
                 supportsResume: true,
                 supportsNewSession: true
             ),
-            resolveToolAlias: { AntigravityToolNames.canonical($0) }
+            resolveToolAlias: { AntigravityToolNames.canonical($0) },
+            activeSessionIdentityPolicy: .providerSession
         )
     }
 

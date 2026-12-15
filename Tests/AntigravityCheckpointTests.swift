@@ -467,6 +467,10 @@ final class AntigravityCheckpointTests: XCTestCase {
             helper: helper
         ))
         XCTAssertEqual(workspaceEnv.message["cwd"] as? String, "/Users/dev/Signatures-Next")
+        if let resolvedPID = AntigravityHookNormalizer.resolveLongLivedHostPID() {
+            XCTAssertGreaterThan(resolvedPID, 1)
+            XCTAssertEqual(workspaceEnv.message["pid"] as? Int, Int(resolvedPID))
+        }
     }
 
     func testUsageServiceParsesAgyUsageJSONAndOrdersBuckets() throws {

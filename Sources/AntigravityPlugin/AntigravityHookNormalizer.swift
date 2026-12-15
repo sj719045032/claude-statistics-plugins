@@ -1,4 +1,5 @@
 import ClaudeStatisticsKit
+import Darwin
 import Foundation
 
 /// Normalizes Antigravity camelCase lifecycle hook payloads (`hooks.json`)
@@ -82,6 +83,14 @@ final class AntigravityHookNormalizer {
             terminalName: terminalName,
             terminalContext: terminalContext
         )
+
+        // Antigravity invokes hooks through an ephemeral shell wrapper (`sh -c`).
+        // `HookCLI` records `getppid()` which exits immediately, causing the host's
+        // 10s liveness check to evict active Antigravity cards. Walk past wrapper
+        // shells to the long-lived Antigravity / language_server / agy ancestor.
+        if let hostPID = Self.resolveLongLivedHostPID() {
+            message["pid"] = Int(hostPID)
+        }
 
         // Antigravity payloads use camelCase `conversationId` / `transcriptPath`.
         if message["session_id"] == nil {
@@ -184,6 +193,40 @@ final class AntigravityHookNormalizer {
         }
         if let fallback = helper.resolvedHookCWD(payload: payload) {
             return Self.isInternalAntigravityConfigPath(fallback) ? "Antigravity" : fallback
+        }
+        return nil
+    }
+
+    private static let ephemeralWrapperNames: Set<String> = [
+        "sh", "bash", "zsh", "dash", "fish", "csh", "tcsh", "ksh", "env", "osascript",
+    ]
+
+    /// Walks ancestor PIDs from `startingAt` (default `getppid()`) past ephemeral
+    /// shell wrappers so Notch liveness checks track the long-lived Antigravity
+    /// / `language_server` / `agy` host process instead of a short-lived `sh -c`.
+    static func resolveLongLivedHostPID(startingAt startPID: pid_t = getppid()) -> pid_t? {
+        var current = startPID
+        for _ in 0..<8 {
+            guard current > 1 else { return nil }
+            var info = proc_bsdshortinfo()
+            let size = Int32(MemoryLayout<proc_bsdshortinfo>.stride)
+            guard proc_pidinfo(current, 13 /* PROC_PIDT_SHORTBSDINFO */, 0, &info, size) > 0 else {
+                return current > 1 ? current : nil
+            }
+            let comm = withUnsafeBytes(of: info.pbsi_comm) { raw -> String in
+                let bytes = raw.prefix { $0 != 0 }
+                return String(decoding: bytes, as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased()
+            }
+            if !ephemeralWrapperNames.contains(comm) {
+                return current
+            }
+            let next = pid_t(info.pbsi_ppid)
+            if next == current || next <= 1 {
+                return nil
+            }
+            current = next
         }
         return nil
     }
