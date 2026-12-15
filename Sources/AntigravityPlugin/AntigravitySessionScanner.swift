@@ -304,6 +304,59 @@ final class AntigravitySessionScanner {
         }
     }
 
+    /// Fast primary-key lookup in `conversation_summaries.db` to determine
+    /// whether a conversation is a delegated subagent. Used by hook normalization
+    /// as a fallback when an Antigravity hook payload omits `parentConversationId`.
+    static func isSubagentConversation(
+        id: String,
+        transcriptPath: String? = nil,
+        roots: [String] = AntigravitySessionScanner.defaultRoots
+    ) -> Bool {
+        let trimmedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else { return false }
+
+        var candidateDBs: [String] = []
+        if let transcriptPath, let root = rootDirectory(fromTranscriptPath: transcriptPath) {
+            candidateDBs.append((root as NSString).appendingPathComponent("conversation_summaries.db"))
+        }
+        for root in roots {
+            let dbPath = (root as NSString).appendingPathComponent("conversation_summaries.db")
+            if !candidateDBs.contains(dbPath) {
+                candidateDBs.append(dbPath)
+            }
+        }
+
+        let fm = FileManager.default
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        for dbPath in candidateDBs where fm.fileExists(atPath: dbPath) {
+            guard let db = openSummariesDB(at: dbPath) else { continue }
+            defer { sqlite3_close(db) }
+
+            let sql = "SELECT parent_conversation_id, nesting_depth FROM conversation_summaries WHERE conversation_id = ? LIMIT 1"
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { continue }
+            defer { sqlite3_finalize(stmt) }
+
+            sqlite3_bind_text(stmt, 1, trimmedID, -1, transient)
+            if sqlite3_step(stmt) == SQLITE_ROW {
+                let parent = sqlite3_column_text(stmt, 0).map { String(cString: $0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+                let depth = Int(sqlite3_column_int(stmt, 1))
+                return !parent.isEmpty || depth > 0
+            }
+        }
+        return false
+    }
+
+    /// Extracts `<root>` from `<root>/brain/<conversation-id>/.system_generated/logs/transcript*.jsonl`.
+    static func rootDirectory(fromTranscriptPath path: String) -> String? {
+        let expanded = (path as NSString).expandingTildeInPath
+        let components = URL(fileURLWithPath: expanded).pathComponents
+        guard let brainIndex = components.lastIndex(of: "brain"), brainIndex > 0 else {
+            return nil
+        }
+        return NSString.path(withComponents: Array(components[..<brainIndex]))
+    }
+
     // MARK: - SQLite summary reader
 
     /// Opens Antigravity's `conversation_summaries.db` safely across WAL mode.

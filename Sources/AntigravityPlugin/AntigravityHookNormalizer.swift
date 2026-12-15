@@ -26,6 +26,13 @@ final class AntigravityHookNormalizer {
         ]
         guard relayedEvents.contains(event) else { return nil }
 
+        // Suppress delegated subagents from spawning standalone Notch cards or
+        // firing spurious completion notifications. Subagent transcripts are
+        // still scanned and aggregated under their parent session in Sessions/Stats.
+        if isSubagentPayload(payload) {
+            return nil
+        }
+
         let terminalName = helper.canonicalTerminalName(
             ProcessInfo.processInfo.environment["TERM_PROGRAM"]
                 ?? ProcessInfo.processInfo.environment["TERM"]
@@ -124,15 +131,66 @@ final class AntigravityHookNormalizer {
         return HookActionEnvelope(message: message)
     }
 
-    private func resolvedCWD(payload: [String: Any], helper: any HookHelperContext) -> String? {
-        if let cwd = stringValue(payload["cwd"]) {
-            return cwd
+    private func isSubagentPayload(_ payload: [String: Any]) -> Bool {
+        if let parent = stringValue(payload["parentConversationId"])
+            ?? stringValue(payload["parent_conversation_id"]),
+           !parent.isEmpty {
+            return true
         }
+        let conversationId = stringValue(payload["conversationId"])
+            ?? stringValue(payload["session_id"])
+            ?? (stringValue(payload["transcriptPath"]) ?? stringValue(payload["transcript_path"]))
+                .flatMap(AntigravitySessionScanner.sessionId(fromTranscriptPath:))
+        if let root = stringValue(payload["rootConversationId"])
+            ?? stringValue(payload["root_conversation_id"]),
+           let conversationId,
+           !root.isEmpty,
+           root != conversationId {
+            return true
+        }
+        if let depth = intValue(payload["nestingDepth"]) ?? intValue(payload["nesting_depth"]),
+           depth > 0 {
+            return true
+        }
+        if let flag = payload["isSubagent"] as? Bool, flag {
+            return true
+        }
+        if let flag = payload["is_subagent"] as? Bool, flag {
+            return true
+        }
+        if let conversationId {
+            let transcriptPath = stringValue(payload["transcriptPath"]) ?? stringValue(payload["transcript_path"])
+            if AntigravitySessionScanner.isSubagentConversation(id: conversationId, transcriptPath: transcriptPath) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func intValue(_ raw: Any?) -> Int? {
+        if let n = raw as? Int { return n }
+        if let n = raw as? NSNumber { return n.intValue }
+        if let s = raw as? String { return Int(s) }
+        return nil
+    }
+
+    private func resolvedCWD(payload: [String: Any], helper: any HookHelperContext) -> String? {
         if let workspaces = payload["workspacePaths"] as? [String],
            let first = workspaces.first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
             return first
         }
-        return helper.resolvedHookCWD(payload: payload)
+        if let cwd = stringValue(payload["cwd"]) {
+            return Self.isInternalAntigravityConfigPath(cwd) ? "Antigravity" : cwd
+        }
+        if let fallback = helper.resolvedHookCWD(payload: payload) {
+            return Self.isInternalAntigravityConfigPath(fallback) ? "Antigravity" : fallback
+        }
+        return nil
+    }
+
+    private static func isInternalAntigravityConfigPath(_ path: String) -> Bool {
+        let normalized = (path as NSString).expandingTildeInPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return normalized.hasSuffix(".gemini/config")
     }
 
     private func canonicalToolName(_ raw: String?) -> String? {

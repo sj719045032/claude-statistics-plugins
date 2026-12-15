@@ -372,6 +372,103 @@ final class AntigravityCheckpointTests: XCTestCase {
         XCTAssertEqual(stopEnv.message["commentary_text"] as? String, "Everything is green.")
     }
 
+    func testHookNormalizerDropsSubagentsAndReplacesInternalConfigCWD() throws {
+        let root = tempDir.appendingPathComponent("antigravity", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let dbPath = root.appendingPathComponent("conversation_summaries.db").path
+        try createSummariesDB(at: dbPath, walMode: true, rows: [
+            (
+                id: "root-conv",
+                title: "Main Scan",
+                uris: "",
+                modified: "2026-12-15 02:30:00+00:00",
+                parentId: "",
+                depth: 0,
+                agentName: ""
+            ),
+            (
+                id: "db-subagent",
+                title: "",
+                uris: "",
+                modified: "2026-12-15 02:31:00+00:00",
+                parentId: "root-conv",
+                depth: 1,
+                agentName: "security-audit-reader"
+            ),
+        ])
+        let subagentTranscript = try writeTranscript(root: root, sessionID: "db-subagent", lines: [
+            samplePlannerLine(
+                step: 0,
+                model: "gemini-4-neon-high",
+                inputTokens: 100,
+                cacheReadTokens: 0,
+                outputTokens: 20,
+                content: "Scanning...",
+                thinking: nil,
+                toolCalls: []
+            ),
+        ])
+
+        let helper = StubHookHelper()
+
+        // 1. Direct parentConversationId in payload is dropped immediately.
+        XCTAssertNil(AntigravityHookNormalizer.shared.normalize(
+            payload: [
+                "hookEventName": "SessionStart",
+                "conversationId": "sub-inline",
+                "parentConversationId": "root-conv",
+                "cwd": "/Users/dev/.gemini/config",
+            ],
+            helper: helper
+        ))
+
+        // 2. rootConversationId != conversationId is dropped immediately.
+        XCTAssertNil(AntigravityHookNormalizer.shared.normalize(
+            payload: [
+                "hookEventName": "PreToolUse",
+                "conversationId": "sub-root-mismatch",
+                "rootConversationId": "root-conv",
+            ],
+            helper: helper
+        ))
+
+        // 3. Payload omitting parent fields falls back to sibling conversation_summaries.db lookup.
+        XCTAssertNil(AntigravityHookNormalizer.shared.normalize(
+            payload: [
+                "hookEventName": "Stop",
+                "conversationId": "db-subagent",
+                "transcriptPath": subagentTranscript,
+                "cwd": "/Users/dev/.gemini/config",
+            ],
+            helper: helper
+        ))
+
+        // 4. Root conversation with internal ~/.gemini/config cwd falls back to "Antigravity".
+        let rootEnv = try XCTUnwrap(AntigravityHookNormalizer.shared.normalize(
+            payload: [
+                "hookEventName": "PreInvocation",
+                "conversationId": "root-conv",
+                "cwd": "/Users/dev/.gemini/config",
+                "lastUserInput": "继续扫描吧",
+            ],
+            helper: helper
+        ))
+        XCTAssertEqual(rootEnv.message["cwd"] as? String, "Antigravity")
+
+        // 5. workspacePaths takes precedence over internal ~/.gemini/config cwd.
+        let workspaceEnv = try XCTUnwrap(AntigravityHookNormalizer.shared.normalize(
+            payload: [
+                "hookEventName": "PreInvocation",
+                "conversationId": "root-conv",
+                "cwd": "/Users/dev/.gemini/config",
+                "workspacePaths": ["/Users/dev/Signatures-Next"],
+                "lastUserInput": "ok",
+            ],
+            helper: helper
+        ))
+        XCTAssertEqual(workspaceEnv.message["cwd"] as? String, "/Users/dev/Signatures-Next")
+    }
+
     func testUsageServiceParsesAgyUsageJSONAndOrdersBuckets() throws {
         let json = """
         {
