@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-17T02:45:23Z",
+  "updatedAt": "2026-12-17T02:47:26Z",
   "entries": [
     {
       "id": "com.bigmodel.glm-subscription",
@@ -15,8 +15,8 @@
       "category": "subscription",
       "version": "1.0.1",
       "minHostAPIVersion": "0.3.0",
-      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.3/GLMSubscriptionPlugin.csplugin.zip",
-      "sha256": "e608b2a3c0c4e11699f49c68889ebd42178b024f2818adebbe4e39ceaeff1451",
+      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.4/GLMSubscriptionPlugin.csplugin.zip",
+      "sha256": "7b6f1d8aaebf2bae4a590b01c39faebc75d52d1654b44572aae025e40140ceed",
       "iconURL": null,
       "permissions": [
         "filesystemHome",
@@ -34,10 +34,10 @@
       "author": "Stone",
       "homepage": "https://github.com/sj719045032/claude-statistics",
       "category": "provider",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "minHostAPIVersion": "0.5.0",
-      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.3/AntigravityPlugin.csplugin.zip",
-      "sha256": "0a532f874bae4da44ccfac15747993c91307b9dfb406195541981994ef5ee08f",
+      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.4/AntigravityPlugin.csplugin.zip",
+      "sha256": "a8e21af369e3719e965ae0c067a5c4ff54ffd77dce734e8c60866bcca38f1088",
       "iconURL": null,
       "permissions": [
         "filesystemHome",
@@ -57,8 +57,8 @@
       "category": "terminal",
       "version": "1.0.0",
       "minHostAPIVersion": "0.1.0",
-      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.3/AntigravityAppPlugin.csplugin.zip",
-      "sha256": "1149fb8246df45548230821293e762f7be84ec3085e315b47f53cb4ad502a89e",
+      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.4/AntigravityAppPlugin.csplugin.zip",
+      "sha256": "eb620c345c43ebc57a0396b6929cc0c3a5e00e57102f12ce291ba397ea64f1d5",
       "iconURL": null,
       "permissions": []
     },
@@ -75,8 +75,8 @@
       "category": "provider",
       "version": "1.2.1",
       "minHostAPIVersion": "0.5.0",
-      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.3/CodexPlugin.csplugin.zip",
-      "sha256": "243751f95841b3ae53d2316e666d9973eede0a567feda677db48addd7452f655",
+      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.4/CodexPlugin.csplugin.zip",
+      "sha256": "18062928948181e7aa7ff4f9e20879bc4b51c68e050868dac29f76819bd3c772",
       "iconURL": null,
       "permissions": [
         "filesystemHome",
@@ -96,8 +96,8 @@
       "category": "terminal",
       "version": "1.0.0",
       "minHostAPIVersion": "0.1.0",
-      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.3/ClaudeAppPlugin.csplugin.zip",
-      "sha256": "4c3c5d0c412f6060a9d2ede143040727bb52d5fab6c1fff137e58ca7d967b3c9",
+      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.4/ClaudeAppPlugin.csplugin.zip",
+      "sha256": "5ec08d88787dc0eb18073e7d921467b56d69970011521d65b8df9cb507ed88cd",
       "iconURL": null,
       "permissions": []
     },
@@ -114,8 +114,8 @@
       "category": "terminal",
       "version": "1.0.1",
       "minHostAPIVersion": "0.1.0",
-      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.3/CodexAppPlugin.csplugin.zip",
-      "sha256": "6d50b27e65e6ea8c7668a8f8892f4e72203dc3364684f2cd4b03b74cdfd9a220",
+      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.4/CodexAppPlugin.csplugin.zip",
+      "sha256": "cc2588ac2010bcfee12a2aba8d3d18ee3259e148feb06376df8a6dfb59297e5f",
       "iconURL": null,
       "permissions": []
     },
@@ -132,8 +132,8 @@
       "category": "terminal",
       "version": "1.0.0",
       "minHostAPIVersion": "0.1.0",
-      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.3/AlacrittyPlugin.csplugin.zip",
-      "sha256": "2ba506a8f663cc8a025e7eb3946a82a1d81033472d670e4efd48395015cb6466",
+      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.4/AlacrittyPlugin.csplugin.zip",
+      "sha256": "184a215b8a2605e6820358975210aed2ffce807c2023cef2c8967f6c9670711c",
       "iconURL": null,
       "permissions": []
     },
@@ -150,8 +150,8 @@
       "category": "terminal",
       "version": "1.0.0",
       "minHostAPIVersion": "0.3.0",
-      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.3/KittyPlugin.csplugin.zip",
-      "sha256": "98e9f10fd25c847a238be0c9731c99c56604215b85a2bcbfc5a0c00d41c2e4d3",
+      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.4/KittyPlugin.csplugin.zip",
+      "sha256": "f410a7bbc15e3abac08ddd86ba107a0e9c8c2c479cd4434a9d54f79ae85afd9a",
       "iconURL": null,
       "permissions": [
         "filesystemHome"
@@ -170,8 +170,8 @@
       "category": "terminal",
       "version": "1.0.0",
       "minHostAPIVersion": "0.1.0",
-      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.3/WarpPlugin.csplugin.zip",
-      "sha256": "94001d7ae2831fb4a83ae447dadd350787b91e762e37eaaf0b6fd6e6f3fbff1a",
+      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.4/WarpPlugin.csplugin.zip",
+      "sha256": "2f2223cc4a098c770c0a6e901c062f5e9c6dd2155edd8ada14d0bed1fa64a7c0",
       "iconURL": null,
       "permissions": []
     },
@@ -188,8 +188,8 @@
       "category": "terminal",
       "version": "1.0.0",
       "minHostAPIVersion": "0.3.0",
-      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.3/WezTermPlugin.csplugin.zip",
-      "sha256": "e74474b38e02aa7c2d3a09fde8146c8f833fa6032e2d9d414ed73cfb0ed759fb",
+      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.4/WezTermPlugin.csplugin.zip",
+      "sha256": "57b404d726d1704d8a7d79ac1fb1d637bf8c5930067aa7ca744e5ed627527efc",
       "iconURL": null,
       "permissions": []
     },
@@ -206,8 +206,8 @@
       "category": "terminal",
       "version": "1.0.0",
       "minHostAPIVersion": "0.1.0",
-      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.3/VSCodePlugin.csplugin.zip",
-      "sha256": "6529fa5c5a788950667c601c52fe83ad8ea669e32e915ca8bcc1ef44fac3d74b",
+      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.4/VSCodePlugin.csplugin.zip",
+      "sha256": "e3a5ea6af4330dcd9ed8ab6ae1e1f66a5b822161da8df0f36c33085f2cabf800",
       "iconURL": null,
       "permissions": []
     },
@@ -224,8 +224,8 @@
       "category": "terminal",
       "version": "1.0.0",
       "minHostAPIVersion": "0.1.0",
-      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.3/CursorPlugin.csplugin.zip",
-      "sha256": "2c14a77a5a9b85fddbe6b5fbcd6ba9bd0e08d2c99671de034c22b0eabc29e20a",
+      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.4/CursorPlugin.csplugin.zip",
+      "sha256": "9d5a5e03aa8316f3991c143a4a0e7804db57c35b10a3acf63962a5a68952961b",
       "iconURL": null,
       "permissions": []
     },
@@ -242,8 +242,8 @@
       "category": "terminal",
       "version": "1.0.0",
       "minHostAPIVersion": "0.1.0",
-      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.3/WindsurfPlugin.csplugin.zip",
-      "sha256": "7a3013a7302633b282198f611606383972c0a67d5557c8e3f35810ba17d18aa3",
+      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.4/WindsurfPlugin.csplugin.zip",
+      "sha256": "f64ea20f73bb92fd0f549b00e7da2f5bfed76f765943417bdffa1017a6e7704c",
       "iconURL": null,
       "permissions": []
     },
@@ -260,8 +260,8 @@
       "category": "terminal",
       "version": "1.0.0",
       "minHostAPIVersion": "0.1.0",
-      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.3/TraePlugin.csplugin.zip",
-      "sha256": "d235fba996c5eb0d3903521221f0c4cf565ef9fb8d5deff9ee76fe3a0257b03c",
+      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.4/TraePlugin.csplugin.zip",
+      "sha256": "5556d68adaf7f4ac9f9030f87d15394b0c122f4997b719f09f04f2c6551614c4",
       "iconURL": null,
       "permissions": []
     },
@@ -278,8 +278,8 @@
       "category": "terminal",
       "version": "1.0.0",
       "minHostAPIVersion": "0.1.0",
-      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.3/ZedPlugin.csplugin.zip",
-      "sha256": "8dc9ebf578b7dc4080a4bc09bec50b182ffac356b808ae9a98d6c329f91ff58f",
+      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.4/ZedPlugin.csplugin.zip",
+      "sha256": "4d4a36fb4ae08cfa7eb05b946526f0ed8c17e4bd3cae17128ead95f47a46cef5",
       "iconURL": null,
       "permissions": []
     },
@@ -296,8 +296,8 @@
       "category": "terminal",
       "version": "1.0.0",
       "minHostAPIVersion": "0.3.0",
-      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.3/ITermPlugin.csplugin.zip",
-      "sha256": "0511a91a05b8e9f03a418f3249a14755e1252a7cc88a201cc5aef6452782da06",
+      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.4/ITermPlugin.csplugin.zip",
+      "sha256": "8dae3d4856660679a0747d68e422f257bff48f896c261a42f23a3dee853ed47c",
       "iconURL": null,
       "permissions": [
         "appleScript"
@@ -316,8 +316,8 @@
       "category": "terminal",
       "version": "1.0.0",
       "minHostAPIVersion": "0.3.0",
-      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.3/GhosttyPlugin.csplugin.zip",
-      "sha256": "a7ca2a40d1286770cd911f03a749e22a43c6d7e09a6cdaebd39b9f093ec96dbb",
+      "downloadURL": "https://github.com/sj719045032/claude-statistics-plugins/releases/download/v1.4.4/GhosttyPlugin.csplugin.zip",
+      "sha256": "0d3fd4b6a3d6da28783d38b1fa0ed1ea282a38bb647c60fcb398894482ed01bb",
       "iconURL": null,
       "permissions": [
         "appleScript"
