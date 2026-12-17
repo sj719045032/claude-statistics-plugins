@@ -551,7 +551,154 @@ final class AntigravityCheckpointTests: XCTestCase {
         XCTAssertNotNil(AntigravityUsageError.cliNotFound.recoverySuggestion)
     }
 
+    func testWorkflowSubagentParentRecoveredFromRawSummary() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ag-workflow-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let parentID = "7ff8e29f-d1a3-4ea5-bec9-d1c9afeedb7a"
+        let workerID = "7381a0d7-2d7a-4301-aa62-0a417b138e06"
+        let directChildID = "f308e185-8c0e-447c-8660-8fbbd67daaa5"
+
+        _ = try writeTranscript(root: root, sessionID: parentID, lines: [
+            sampleUserLine(step: 0, text: "Security audit"),
+        ])
+        let workerTranscript = try writeTranscript(root: root, sessionID: workerID, lines: [
+            sampleUserLine(step: 0, text: "# Cross-unit pass of a security audit"),
+        ])
+        _ = try writeTranscript(root: root, sessionID: directChildID, lines: [
+            sampleUserLine(step: 0, text: "Inspect module"),
+        ])
+
+        // Root conversation has field 17.6 == self; workflow worker leaves SQL parent empty
+        // and encodes root ID in field 17.6; nested child sets field 17.5 (direct parent)
+        // distinct from field 17.6 (root).
+        let rootRaw = makeRawSummaryBlob(field5: nil, field6: parentID)
+        let workerRaw = makeRawSummaryBlob(field5: nil, field6: parentID)
+        let nestedRaw = makeRawSummaryBlob(field5: workerID, field6: parentID)
+
+        let dbPath = root.appendingPathComponent("conversation_summaries.db").path
+        try createSummariesDBWithRawSummary(at: dbPath, rows: [
+            (parentID, "安全扫描", #"["file:///Users/dev/audit-repo"]"#, "2026-12-17 02:30:00+00:00", "", 0, "", rootRaw),
+            (workerID, "", "", "2026-12-17 02:32:00+00:00", "", 0, "security-audit-reader", workerRaw),
+            (directChildID, "", "", "2026-12-17 02:33:00+00:00", "", 0, "", nestedRaw),
+        ])
+
+        let scanner = AntigravitySessionScanner(roots: [root.path])
+        let sessions = scanner.scanSessions()
+        let byID = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) })
+
+        let parent = try XCTUnwrap(byID[parentID])
+        XCTAssertNil(parent.metadata["session.relationship.parentID"])
+        XCTAssertNil(parent.metadata["session.relationship.agentDepth"])
+        XCTAssertEqual(parent.projectPath, "/Users/dev/audit-repo")
+
+        let worker = try XCTUnwrap(byID[workerID])
+        XCTAssertEqual(worker.metadata["session.relationship.parentID"], parentID)
+        XCTAssertEqual(worker.metadata["session.relationship.agentDepth"], "1")
+        XCTAssertEqual(worker.metadata["session.relationship.agentNickname"], "security-audit-reader")
+        XCTAssertEqual(worker.projectPath, "/Users/dev/audit-repo")
+
+        let nested = try XCTUnwrap(byID[directChildID])
+        XCTAssertEqual(nested.metadata["session.relationship.parentID"], workerID)
+        XCTAssertEqual(nested.metadata["session.relationship.agentDepth"], "1")
+        XCTAssertEqual(nested.projectPath, "/Users/dev/audit-repo")
+
+        // Hook subagent lookup also catches workflow subagents while keeping root intact
+        XCTAssertFalse(AntigravitySessionScanner.isSubagentConversation(id: parentID, roots: [root.path]))
+        XCTAssertTrue(AntigravitySessionScanner.isSubagentConversation(id: workerID, transcriptPath: workerTranscript, roots: [root.path]))
+        XCTAssertTrue(AntigravitySessionScanner.isSubagentConversation(id: directChildID, roots: [root.path]))
+
+        // Truncated/corrupt protobuf blobs must return nil safely
+        XCTAssertNil(AntigravitySessionScanner.extractParentId(fromRawSummary: Data([0x8A, 0x01, 0xFF]), conversationId: workerID))
+    }
+
     // MARK: - Helpers
+
+    private func encodeProtobufVarint(_ value: UInt64) -> Data {
+        var out = Data()
+        var v = value
+        repeat {
+            var byte = UInt8(v & 0x7F)
+            v >>= 7
+            if v != 0 { byte |= 0x80 }
+            out.append(byte)
+        } while v != 0
+        return out
+    }
+
+    private func encodeProtobufBytes(field: UInt64, payload: Data) -> Data {
+        var out = encodeProtobufVarint((field << 3) | 2)
+        out.append(encodeProtobufVarint(UInt64(payload.count)))
+        out.append(payload)
+        return out
+    }
+
+    private func makeRawSummaryBlob(field5: String?, field6: String?) -> Data {
+        var inner = Data()
+        inner.append(encodeProtobufBytes(field: 3, payload: Data("step-uuid".utf8)))
+        if let field5 {
+            inner.append(encodeProtobufBytes(field: 5, payload: Data(field5.utf8)))
+        }
+        if let field6 {
+            inner.append(encodeProtobufBytes(field: 6, payload: Data(field6.utf8)))
+        }
+        var outer = Data()
+        outer.append(encodeProtobufBytes(field: 1, payload: Data("title".utf8)))
+        outer.append(encodeProtobufVarint((2 << 3) | 0))
+        outer.append(encodeProtobufVarint(42))
+        outer.append(encodeProtobufBytes(field: 17, payload: inner))
+        return outer
+    }
+
+    private func createSummariesDBWithRawSummary(
+        at path: String,
+        rows: [(id: String, title: String, uris: String, modified: String, parentId: String, depth: Int, agentName: String, rawSummary: Data?)]
+    ) throws {
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let createSQL = """
+            CREATE TABLE conversation_summaries (
+                conversation_id text PRIMARY KEY,
+                title text NOT NULL DEFAULT "",
+                workspace_uris text NOT NULL DEFAULT "",
+                last_modified_time datetime NOT NULL,
+                parent_conversation_id text NOT NULL DEFAULT "",
+                nesting_depth integer NOT NULL DEFAULT 0,
+                agent_name text NOT NULL DEFAULT "",
+                raw_summary blob
+            );
+        """
+        XCTAssertEqual(sqlite3_exec(db, createSQL, nil, nil, nil), SQLITE_OK)
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        for row in rows {
+            var stmt: OpaquePointer?
+            let insertSQL = """
+                INSERT INTO conversation_summaries
+                (conversation_id, title, workspace_uris, last_modified_time, parent_conversation_id, nesting_depth, agent_name, raw_summary)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+            """
+            XCTAssertEqual(sqlite3_prepare_v2(db, insertSQL, -1, &stmt, nil), SQLITE_OK)
+            sqlite3_bind_text(stmt, 1, row.id, -1, transient)
+            sqlite3_bind_text(stmt, 2, row.title, -1, transient)
+            sqlite3_bind_text(stmt, 3, row.uris, -1, transient)
+            sqlite3_bind_text(stmt, 4, row.modified, -1, transient)
+            sqlite3_bind_text(stmt, 5, row.parentId, -1, transient)
+            sqlite3_bind_int(stmt, 6, Int32(row.depth))
+            sqlite3_bind_text(stmt, 7, row.agentName, -1, transient)
+            if let blob = row.rawSummary {
+                blob.withUnsafeBytes { raw in
+                    _ = sqlite3_bind_blob(stmt, 8, raw.baseAddress, Int32(blob.count), transient)
+                }
+            } else {
+                sqlite3_bind_null(stmt, 8)
+            }
+            XCTAssertEqual(sqlite3_step(stmt), SQLITE_DONE)
+            sqlite3_finalize(stmt)
+        }
+    }
 
     private func writeTranscript(root: URL, sessionID: String, lines: [String]) throws -> String {
         let logsDir = root

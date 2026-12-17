@@ -332,7 +332,14 @@ final class AntigravitySessionScanner {
             guard let db = openSummariesDB(at: dbPath) else { continue }
             defer { sqlite3_close(db) }
 
-            let sql = "SELECT parent_conversation_id, nesting_depth FROM conversation_summaries WHERE conversation_id = ? LIMIT 1"
+            let hasRawSummary = hasColumn("raw_summary", in: db)
+            let sql = hasRawSummary
+                ? """
+                    SELECT parent_conversation_id, nesting_depth, agent_name,
+                           CASE WHEN parent_conversation_id = '' THEN raw_summary ELSE NULL END
+                    FROM conversation_summaries WHERE conversation_id = ? LIMIT 1
+                  """
+                : "SELECT parent_conversation_id, nesting_depth, agent_name FROM conversation_summaries WHERE conversation_id = ? LIMIT 1"
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { continue }
             defer { sqlite3_finalize(stmt) }
@@ -341,7 +348,16 @@ final class AntigravitySessionScanner {
             if sqlite3_step(stmt) == SQLITE_ROW {
                 let parent = sqlite3_column_text(stmt, 0).map { String(cString: $0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
                 let depth = Int(sqlite3_column_int(stmt, 1))
-                return !parent.isEmpty || depth > 0
+                let agentName = sqlite3_column_text(stmt, 2).map { String(cString: $0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+                if !parent.isEmpty || depth > 0 || !agentName.isEmpty {
+                    return true
+                }
+                if hasRawSummary,
+                   let blob = columnBlob(stmt, at: 3),
+                   extractParentId(fromRawSummary: blob, conversationId: trimmedID) != nil {
+                    return true
+                }
+                return false
             }
         }
         return false
@@ -437,12 +453,21 @@ final class AntigravitySessionScanner {
         guard let db = Self.openSummariesDB(at: dbPath) else { return nil }
         defer { sqlite3_close(db) }
 
-        let sql = """
-            SELECT conversation_id, title, workspace_uris, last_modified_time,
-                   parent_conversation_id, nesting_depth, agent_name
-            FROM conversation_summaries
-            ORDER BY conversation_id
-        """
+        let hasRawSummary = Self.hasColumn("raw_summary", in: db)
+        let sql = hasRawSummary
+            ? """
+                SELECT conversation_id, title, workspace_uris, last_modified_time,
+                       parent_conversation_id, nesting_depth, agent_name,
+                       CASE WHEN parent_conversation_id = '' THEN raw_summary ELSE NULL END
+                FROM conversation_summaries
+                ORDER BY conversation_id
+              """
+            : """
+                SELECT conversation_id, title, workspace_uris, last_modified_time,
+                       parent_conversation_id, nesting_depth, agent_name
+                FROM conversation_summaries
+                ORDER BY conversation_id
+              """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
             let msg = String(cString: sqlite3_errmsg(db))
@@ -464,7 +489,17 @@ final class AntigravitySessionScanner {
                 let depth = Int(sqlite3_column_int(stmt, 5))
                 let rawAgent = columnText(stmt, at: 6)?.trimmingCharacters(in: .whitespacesAndNewlines)
 
-                let digestLine = "\(id)|\(rawTitle ?? "")|\(rawURIs)|\(rawParent ?? "")|\(depth)|\(rawAgent ?? "")\n"
+                let resolvedParent: String?
+                if let rawParent, !rawParent.isEmpty {
+                    resolvedParent = rawParent
+                } else if hasRawSummary, let blob = Self.columnBlob(stmt, at: 7) {
+                    resolvedParent = Self.extractParentId(fromRawSummary: blob, conversationId: id)
+                } else {
+                    resolvedParent = nil
+                }
+                let resolvedDepth = (depth == 0 && resolvedParent != nil) ? 1 : depth
+
+                let digestLine = "\(id)|\(rawTitle ?? "")|\(rawURIs)|\(resolvedParent ?? "")|\(resolvedDepth)|\(rawAgent ?? "")\n"
                 hasher.update(data: Data(digestLine.utf8))
 
                 let workspacePath = Self.firstWorkspacePath(from: rawURIs)
@@ -475,8 +510,8 @@ final class AntigravitySessionScanner {
                     title: (rawTitle?.isEmpty == false) ? rawTitle : nil,
                     workspacePath: workspacePath,
                     lastModified: modifiedDate,
-                    parentConversationId: (rawParent?.isEmpty == false) ? rawParent : nil,
-                    nestingDepth: depth,
+                    parentConversationId: resolvedParent,
+                    nestingDepth: resolvedDepth,
                     agentName: (rawAgent?.isEmpty == false) ? rawAgent : nil,
                     surface: surface
                 )
@@ -501,6 +536,132 @@ final class AntigravitySessionScanner {
     private func columnText(_ stmt: OpaquePointer?, at index: Int32) -> String? {
         guard let cString = sqlite3_column_text(stmt, index) else { return nil }
         return String(cString: cString)
+    }
+
+    private static func columnBlob(_ stmt: OpaquePointer?, at index: Int32) -> Data? {
+        guard sqlite3_column_type(stmt, index) == SQLITE_BLOB,
+              let bytes = sqlite3_column_blob(stmt, index) else {
+            return nil
+        }
+        let count = Int(sqlite3_column_bytes(stmt, index))
+        guard count > 0 else { return nil }
+        return Data(bytes: bytes, count: count)
+    }
+
+    private static func hasColumn(_ columnName: String, in db: OpaquePointer) -> Bool {
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, "PRAGMA table_info(conversation_summaries)", -1, &stmt, nil) == SQLITE_OK else {
+            return false
+        }
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let namePtr = sqlite3_column_text(stmt, 1), String(cString: namePtr) == columnName {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Extracts an ancestor conversation ID from Antigravity's `raw_summary` protobuf blob.
+    ///
+    /// Workflow-spawned subagents (`run_workflow` -> `agent(...)`) leave SQLite's
+    /// `parent_conversation_id` empty and `nesting_depth = 0`, while still encoding
+    /// the root conversation ID inside outer message field 17 (sub-field 5 = direct
+    /// parent ID when set, sub-field 6 = root conversation ID). For root conversations,
+    /// sub-field 6 equals `conversationId`, so this returns `nil`.
+    static func extractParentId(fromRawSummary data: Data, conversationId: String) -> String? {
+        guard !data.isEmpty else { return nil }
+        var recovered: String?
+        _ = forEachProtobufField(in: data) { fieldNumber, wireType, payload in
+            guard fieldNumber == 17, wireType == 2 else { return true }
+            var directParent: String?
+            var rootId: String?
+            _ = forEachProtobufField(in: payload) { subField, subWire, subPayload in
+                guard subWire == 2, subField == 5 || subField == 6 else { return true }
+                guard let str = String(data: subPayload, encoding: .utf8)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                      !str.isEmpty,
+                      str != conversationId else {
+                    return true
+                }
+                if subField == 5 {
+                    directParent = str
+                    return false
+                } else if rootId == nil {
+                    rootId = str
+                }
+                return true
+            }
+            if let directParent {
+                recovered = directParent
+                return false
+            }
+            if let rootId {
+                recovered = rootId
+            }
+            return true
+        }
+        return recovered
+    }
+
+    /// Minimal, bounds-checked protobuf wire-format scanner. Stops cleanly on any
+    /// truncated or malformed tag so untrusted blobs can never trap.
+    @discardableResult
+    private static func forEachProtobufField(
+        in data: Data,
+        _ body: (_ fieldNumber: UInt64, _ wireType: UInt8, _ payload: Data) -> Bool
+    ) -> Bool {
+        var idx = data.startIndex
+        let end = data.endIndex
+
+        func readVarint() -> UInt64? {
+            var value: UInt64 = 0
+            var shift: UInt64 = 0
+            for _ in 0..<10 {
+                guard idx < end else { return nil }
+                let byte = data[idx]
+                idx = data.index(after: idx)
+                value |= UInt64(byte & 0x7F) << shift
+                if (byte & 0x80) == 0 {
+                    return value
+                }
+                shift += 7
+            }
+            return nil
+        }
+
+        while idx < end {
+            guard let tag = readVarint() else { return false }
+            let fieldNumber = tag >> 3
+            let wireType = UInt8(tag & 0x07)
+            guard fieldNumber > 0 else { return false }
+
+            switch wireType {
+            case 0: // varint
+                guard readVarint() != nil else { return false }
+            case 1: // 64-bit
+                guard data.distance(from: idx, to: end) >= 8 else { return false }
+                idx = data.index(idx, offsetBy: 8)
+            case 2: // length-delimited
+                guard let lenU64 = readVarint(),
+                      lenU64 <= UInt64(data.distance(from: idx, to: end)) else {
+                    return false
+                }
+                let length = Int(lenU64)
+                let sliceEnd = data.index(idx, offsetBy: length)
+                let slice = data[idx..<sliceEnd]
+                idx = sliceEnd
+                if !body(fieldNumber, wireType, slice) {
+                    return true
+                }
+            case 5: // 32-bit
+                guard data.distance(from: idx, to: end) >= 4 else { return false }
+                idx = data.index(idx, offsetBy: 4)
+            default:
+                return false
+            }
+        }
+        return true
     }
 
     static func firstWorkspacePath(from rawURIs: String) -> String? {

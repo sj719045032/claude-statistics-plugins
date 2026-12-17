@@ -40,7 +40,7 @@
 		<key>principalClass</key>
 		<string>AntigravityPlugin</string>
 		<key>version</key>
-		<string>1.0.0</string>
+		<string>1.0.3</string>
 	</dict>
 	<key>NSPrincipalClass</key>
 	<string>AntigravityPlugin</string>
